@@ -1,6 +1,7 @@
 """AC-2..AC-4, AC-6, AC-7: the duplicate check on processed_events, on the local test database."""
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from adapters.warehouse.kafka_source import KafkaEventSource
 from core.db.tables import processed_events
 from core.events import Event, Position
-from core.idempotency import idempotent
+from core.idempotency import Writer, idempotent
 from tests.dbsupport import ROOT, alembic_config, check_test_database_url, database_url_or_skip
 from tests.test_events import FakeConsumer, FakeMessage, encode, envelope
 
@@ -183,6 +184,72 @@ def test_replay_handles_each_event_once(db_url):
     assert rows == sorted([(EVENT_A, "wms.pick.completed", 1, 3), (EVENT_B, "wms.order.audit", 0, 8)])
     # Skipped duplicates are still committed, so the new group moves past them.
     assert replay.commits == first.commits == [{("wms.pick.completed", 1): 4}, {("wms.order.audit", 0): 9}]
+
+
+# T-005 AC-6: a skipped duplicate is logged with the stored and the new position
+
+
+def test_skipped_duplicate_is_logged_with_both_positions(db_url, caplog):
+    caplog.set_level(logging.DEBUG, logger="core.idempotency")
+
+    async def body(engine):
+        wrapped = idempotent(engine, write_handler)
+        await wrapped(make_event(offset=0))
+        await wrapped(replace(make_event(), position=Position(topic="test.topic", partition=2, offset=7)))
+
+    run_with_engine(db_url, body)
+    messages = [r.getMessage() for r in caplog.records if r.name == "core.idempotency"]
+    assert len(messages) == 1
+    assert caplog.records[-1].levelno == logging.DEBUG
+    assert EVENT_A in messages[0]
+    assert "test.topic/0/0" in messages[0]
+    assert "test.topic/2/7" in messages[0]
+
+
+def test_first_delivery_logs_nothing(db_url, caplog):
+    caplog.set_level(logging.DEBUG, logger="core.idempotency")
+    run_with_engine(db_url, lambda engine: idempotent(engine, write_handler)(make_event()))
+    assert [r for r in caplog.records if r.name == "core.idempotency"] == []
+
+
+# T-005 AC-7: a handler gets a writer that runs statements but cannot commit or begin
+
+
+def test_handler_gets_a_writer_without_transaction_control(db_url):
+    seen = []
+
+    async def handler(event, writer):
+        seen.append(writer)
+        await write_handler(event, writer)
+        raise RuntimeError("broke after the write")
+
+    async def body(engine):
+        with pytest.raises(RuntimeError, match="broke after the write"):
+            await idempotent(engine, handler)(make_event())
+        async with engine.connect() as conn:
+            return await counts(conn)
+
+    assert run_with_engine(db_url, body) == ([], [])
+    writer = seen[0]
+    assert isinstance(writer, Writer)
+    for name in ("commit", "rollback", "begin", "begin_nested", "close", "connection", "sync_connection"):
+        assert not hasattr(writer, name), f"the writer exposes {name}"
+
+
+def test_writer_runs_statements_with_parameters(db_url):
+    async def handler(event, writer):
+        result = await writer.execute(text("SELECT CAST(:value AS integer) AS v"), {"value": 41})
+        assert result.scalar_one() == 41
+        await writer.execute(text("INSERT INTO test_writes (event_id) VALUES ('no-parameters')"))
+
+    async def body(engine):
+        await idempotent(engine, handler)(make_event())
+        async with engine.connect() as conn:
+            return await counts(conn)
+
+    writes, rows = run_with_engine(db_url, body)
+    assert writes == ["no-parameters"]
+    assert rows == [(EVENT_A, "test.topic", 0, 0)]
 
 
 # Needs no database

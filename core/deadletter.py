@@ -5,9 +5,13 @@ An event source uses this in two places (D-018 to D-022):
 - a handler that fails is tried again after each wait in RETRY_DELAYS; after the last try the message
   goes to the sink. An error that means the database cannot be reached is raised at once instead: during
   an outage every event would fail, so the source stops and the events wait in the source (D-020).
+- a PermanentError (an event that fails the same way on every try) goes to the sink at once (D-027);
+- each try runs with a time limit; a timeout is treated as an outage and stops the source (D-029).
 The source saves its read position only after the sink returns; if the sink fails, the source stops.
 """
 
+import asyncio
+import socket
 from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
@@ -22,9 +26,21 @@ from core.events import Event, EventHandler, Position
 # Waits between tries of a failing handler: 3 tries in all (D-019).
 RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
 
-# Errors that mean the database cannot be reached: OSError covers a refused or timed-out connection,
-# PoolTimeoutError a pool with no free connection.
-OUTAGE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, InterfaceError, PoolTimeoutError, OSError)
+# The time limit of one handler try, in seconds (D-029).
+HANDLER_TIMEOUT: float = 30.0
+
+# Errors that mean the database cannot be reached: ConnectionError a refused or reset connection,
+# socket.gaierror a host name that does not resolve, TimeoutError a connection or a handler try that
+# ran out of time (D-029), PoolTimeoutError a pool with no free connection. Other OSErrors (a missing
+# file, a permission) come from the event, not the network, so they are retried and dead-lettered.
+OUTAGE_ERRORS: tuple[type[BaseException], ...] = (
+    OperationalError,
+    InterfaceError,
+    PoolTimeoutError,
+    ConnectionError,
+    socket.gaierror,
+    TimeoutError,
+)
 
 # Postgres error classes (the first two characters of SQLSTATE) that mean the server is unreachable or
 # unwell, not that the event is bad: 08 connection exception, 53 insufficient resources (for example
@@ -33,6 +49,10 @@ OUTAGE_ERRORS: tuple[type[BaseException], ...] = (OperationalError, InterfaceErr
 OUTAGE_SQLSTATE_CLASSES: tuple[str, ...] = ("08", "53", "57")
 
 Sleep = Callable[[float], Awaitable[None]]
+
+
+class PermanentError(Exception):
+    """An event that fails the same way on every try (for example a broken payload): no retries (D-027)."""
 
 
 @runtime_checkable
@@ -82,24 +102,33 @@ def is_outage(error: BaseException) -> bool:
     return False
 
 
-async def run_with_retries(handler: EventHandler, event: Event, sleep: Sleep) -> Exception | None:
+async def run_with_time_limit(handler: EventHandler, event: Event, timeout: float = HANDLER_TIMEOUT) -> None:
+    """One handler try; raises TimeoutError when it takes longer than timeout seconds."""
+    await asyncio.wait_for(handler(event), timeout)
+
+
+async def run_with_retries(
+    handler: EventHandler, event: Event, sleep: Sleep, timeout: float = HANDLER_TIMEOUT
+) -> Exception | None:
     """Run handler, trying again after each wait in RETRY_DELAYS.
 
-    Returns None when a try succeeds, or the last error when every try failed. An outage error is
-    raised at once, without more tries.
+    Returns None when a try succeeds, or the last error when every try failed. A PermanentError is
+    returned after the first try. An outage error, a timeout included, is raised at once.
     """
     for delay in (*RETRY_DELAYS, None):
         try:
-            await handler(event)
+            await run_with_time_limit(handler, event, timeout)
             return None
         except Exception as error:
             if is_outage(error):
                 raise
-            if delay is None:
+            if delay is None or isinstance(error, PermanentError):
                 return error
             await sleep(delay)
     raise AssertionError("unreachable")
 
 
 def handler_error_text(error: Exception) -> str:
+    if isinstance(error, PermanentError):
+        return f"handler refused the event: {type(error).__name__}: {error}"
     return f"handler failed after {len(RETRY_DELAYS) + 1} tries: {type(error).__name__}: {error}"

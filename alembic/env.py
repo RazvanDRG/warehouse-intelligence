@@ -7,6 +7,7 @@ from alembic import context
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import adapters.warehouse.projections.tables  # noqa: F401  (registers the projection tables on metadata)
 from core.config import Settings
 from core.db.tables import metadata
 

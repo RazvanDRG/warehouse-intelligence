@@ -130,6 +130,21 @@ def test_parse_tombstone_is_an_envelope_error():
         parse_message(None)
 
 
+DEEP_JSON = b"[" * 100_000 + b"]" * 100_000
+
+
+def test_parse_deeply_nested_json_is_an_envelope_error():
+    # T-005 AC-11: json.loads raises RecursionError on deep nesting; it must be an EnvelopeError.
+    with pytest.raises(EnvelopeError, match="nested"):
+        parse_message(DEEP_JSON)
+
+
+def test_parse_deeply_nested_payload_is_an_envelope_error():
+    body = encode(envelope(payload={})).replace(b'"payload": {}', b'"payload": {"x": ' + DEEP_JSON + b"}")
+    with pytest.raises(EnvelopeError, match="nested"):
+        parse_message(body)
+
+
 def test_parse_time_without_zone_is_utc():
     # System 1 sets occurred_at with datetime.utcnow, so a time without a zone means UTC.
     event = parse_message(encode(envelope(occurred_at="2026-11-21T10:15:00")))

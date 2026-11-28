@@ -20,6 +20,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - Runs side by side with System 1 on the same machine (different ports)
 - Reads System 1's Kafka events and handles each one only once, even when Kafka delivers it again or a new consumer group replays everything
 - A bad message never blocks the rest: unreadable messages and events whose handler keeps failing are kept in a dead-letter table with their error, and the reader moves on
+- Keeps its own copy of the warehouse from those events: the current status of each order, the current stock of each product, and the history of every order
 - Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check and a Docker build
 - One door to System 1: only one adapter file may call it, checked in CI
 
@@ -32,7 +33,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose
-- Pytest (87 tests), Ruff (lint and format)
+- Pytest (139 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -51,7 +52,9 @@ System 1 events → Kafka → index and projections → question or incident →
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
 - Each event handled once: `core/idempotency.py` records every event_id in the `processed_events` table, in the same transaction as the handler's writes, and skips an event it has already seen. The Kafka offset is committed only after that transaction commits
-- Dead letters: `core/deadletter.py` keeps a message that cannot be read (broken JSON, a wrong or missing field, an empty tombstone) in the `dead_letters` table with its topic, partition, offset, raw bytes and error. A handler that fails is tried 3 times (waits of 0.5 s and 1 s), then its message goes there too. The offset is committed only after the dead letter is saved, and each Kafka position is kept once. When WI's database cannot be reached, the reader stops instead, so an outage does not turn every event into a dead letter
+- Dead letters: `core/deadletter.py` keeps a message that cannot be read (broken JSON, a wrong or missing field, an empty tombstone) in the `dead_letters` table with its topic, partition, offset, raw bytes and error. A handler that fails is tried 3 times (waits of 0.5 s and 1 s), then its message goes there too. The offset is committed only after the dead letter is saved, and each Kafka position is kept once. When WI's database cannot be reached, the reader stops instead, so an outage does not turn every event into a dead letter. An event that would fail the same way on every try (a broken payload, an unknown event type) goes there at once, without the 3 tries. Each try has a 30 s limit, and a try that runs out of time stops the reader like an outage
+- Projections: `adapters/warehouse/projections/` turns the 4 System 1 topics into 3 tables. `wms.order.audit` sets the order's status in `orders_projection` (stored as `NEW`, not `OrderStatus.NEW`); stock events set sku, name and stock per product in `stock_projection`; every event on an order adds one row to `order_events_log`. System 1 sends without a Kafka key, so events can arrive out of order: a current row changes only when the event is newer than the one that set it
+- The reader assembled: `adapters/warehouse/ingest.py` builds the Kafka reader with the dead-letter store, the duplicate check and the projections. Handlers get a writer that runs statements but cannot commit, so a write and its `processed_events` row are always saved together
 
 ### Replays are safe
 Kafka delivers at least once, so the same event can arrive again: a commit lost during a rebalance, or a new `KAFKA_GROUP_ID`, which starts from the earliest kept message and delivers every one of them again. `processed_events` makes both harmless: a repeated event_id is skipped, nothing is written twice, and its offset is still committed so the reader moves on. Changing `KAFKA_GROUP_ID` is therefore safe, only slower while the old messages are skipped.
@@ -77,6 +80,7 @@ Kafka delivers at least once, so the same event can arrive again: a commit lost 
 - The core reads events through a generic `EventSource`; Kafka lives only in the adapter (D-009)
 - A Kafka message is marked done only after it has been handled or saved as a dead letter, so nothing is lost silently (D-010)
 - Dead letters keep the exact Kafka position and raw bytes, once per position; a failing handler gets 3 tries; a database outage stops the reader instead of filling the dead-letter table; the dead-letter store is passed to the event reader, so the generic `EventSource` interface did not change (D-018 to D-022)
+- Projections keep plain status names, let the newest event win on current rows, keep a history row for every event on an order, and leave out order columns no event carries (source company, reference, operator) until the REST reads add them; broken payloads and unknown event types are dead-lettered at once; a handler try is limited to 30 s and a timeout stops the reader (D-023 to D-029)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -177,12 +181,14 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 87 tests, run in CI on every push
+- 139 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails; no real Kafka needed
 - The migration is tested up, down and up again, and the duplicate check runs on a real Postgres: first delivery, a repeated event skipped, a failing handler saving nothing, a replay through a new consumer group handling each event once
 - The offset is committed only after the database transaction, checked with a fake engine that logs the order
-- Dead letters: broken JSON, wrong fields and tombstones are saved and the reader moves on; a handler retried once, or dead-lettered after 3 tries; a database outage or a failed dead-letter write stops the reader with nothing committed; on a real Postgres, one row per Kafka position and a failing event dead-lettered while the next one is saved
+- Dead letters: broken JSON, wrong fields and tombstones are saved and the reader moves on; a handler retried once, or dead-lettered after 3 tries; a database outage or a failed dead-letter write stops the reader with nothing committed; on a real Postgres, one row per Kafka position and a failing event dead-lettered while the next one is saved; a broken payload dead-lettered without retries, a missing-file error not taken for an outage, a hanging handler stopped after its time limit, deeply nested JSON dead-lettered
+- Projections, on a real Postgres: audit, stock and pick events fill the 3 tables; an older event never overwrites a newer row; the same event twice writes once; broken payloads (10 cases) and unknown types write nothing; the assembled reader dead-letters a bad message and projects the next
+- The handler's writer has no commit, rollback or begin, and a skipped duplicate is logged with both Kafka positions
 - A test makes sure `core/` never imports `adapters/`
 - Tests read `docker-compose.yml` and check every port binds to 127.0.0.1 and avoids System 1's ports
 - The database URL is tested with passwords that contain `@`, `:` and `/`
@@ -202,12 +208,14 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 - No AI features yet: this is the week 1 skeleton
 - `/ops/live` and `/ops/ready` are public, with no auth, like System 1's health ping
-- The only tables are `processed_events` and `dead_letters`; migrations run by hand (`alembic upgrade head`), not at startup. `/metrics` is not built, so Prometheus scrapes only itself
+- The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup. `/metrics` is not built, so Prometheus scrapes only itself
 - Library versions and image tags are not pinned yet
-- The Kafka reader has not run against a live broker yet (planned with the week 2 integration test); there is no running consumer process and no handler that stores events yet (projections come later in week 2)
+- The Kafka reader has not run against a live broker yet (planned with the week 2 integration test); `run_ingest` assembles it, but no command or service starts it yet
+- `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
+- The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
+- Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept
 - Dead letters can only be read in the table: nothing replays them yet, and there is no alert or metric for them yet (planned for week 2 Sat)
-- A database outage is recognised by its error: connection, network and pool-timeout errors, a dropped connection, or a Postgres error code of class 08 (connection), 53 (too many connections, no resources) or 57 (shutdown, still starting). Any other error counts as a bad event and goes to dead letters after 3 tries
-- The reader dead-letters only when it is given the dead-letter store; nothing runs the reader with it yet (no consumer process until the week 2 projections)
+- A database outage is recognised by its error: connection, network and pool-timeout errors, a dropped connection, or a Postgres error code of class 08 (connection), 53 (too many connections, no resources) or 57 (shutdown, still starting). A timeout also counts as an outage, so a handler that hangs for a bad event stops the reader on every restart until it is fixed. Any other error counts as a bad event and goes to dead letters after 3 tries
 - `processed_events` grows by one row per event and is never cleaned up yet
 
 ---

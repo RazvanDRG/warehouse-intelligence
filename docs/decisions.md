@@ -154,3 +154,52 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: no unique rule (a repeated message gets a second row).
 - Affects: alembic/versions/0002_dead_letters.py, core/db/tables.py, core/deadletter.py
 - Context: T-004
+
+## 2026-11-29 D-023: Order status stored without the "OrderStatus." prefix
+- Decision: System 1 sends statuses as "OrderStatus.NEW"; WI stores "NEW", accepts plain names too, and stores any other value as sent.
+- Why: queries and the copilot use plain status names; the projection keeps working if System 1 fixes the text later.
+- Not chosen: store as sent (every query needs the prefix); fix System 1 first (blocks this task).
+- Affects: adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-024: Newest event wins on current rows
+- Decision: orders_projection and stock_projection change only when the event's occurred_at is newer than the stored one; order_events_log always gets its row.
+- Why: System 1 sends without a Kafka key, so events of one order or product can arrive out of order.
+- Not chosen: last arrival wins (a late old event leaves a wrong status or stock).
+- Affects: adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-025: Order columns no event carries are left out for now
+- Decision: orders_projection has order_id, status, updated_at; source_company, reference and assigned_operator_id come with the REST reads, in their own migration.
+- Why: no event carries them; empty columns would look filled in.
+- Not chosen: add them empty now (saves one migration).
+- Affects: alembic/versions/, adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-026: Every event on an order adds a history row
+- Decision: each order event adds one order_events_log row (the audit action, or the event type for stock and pick events); stock events also update stock_projection; pick.completed changes no stock.
+- Why: a complete order timeline for "explain this order"; stock drops at reservation, not at pick.
+- Not chosen: history mirrors only wms.order.audit; a new picked-items table.
+- Affects: adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-027: A broken payload goes straight to dead-letter
+- Decision: a handler raises a bad-payload error that skips the retries and is dead-lettered at once; other handler errors are still tried 3 times (D-019).
+- Why: a broken payload fails the same way on every try; retrying only delays the reader.
+- Not chosen: retry it like any error (1.5s lost per bad event).
+- Affects: core/deadletter.py, adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-028: An unknown event type is dead-lettered
+- Decision: an event_type WI has no handler for goes to dead_letters with its error.
+- Why: nothing is lost; it can be replayed once WI handles the new type.
+- Not chosen: skip it with a log line (a later replay needs a new consumer group).
+- Affects: adapters/warehouse/projections/
+- Context: T-005
+
+## 2026-11-29 D-029: A handler try is limited to 30 seconds and a timeout is an outage
+- Decision: each handler try runs with a 30s limit; a timeout stops the reader without commit or dead letter, like a database outage (D-020).
+- Why: a hung database must never send good events to dead_letters.
+- Not chosen: treat a timeout as a normal failure (a hung database could dead-letter every event); a 10s limit.
+- Affects: core/deadletter.py, adapters/warehouse/kafka_source.py
+- Context: T-005

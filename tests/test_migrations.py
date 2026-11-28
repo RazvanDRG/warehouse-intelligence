@@ -1,9 +1,9 @@
-"""The Alembic migrations go up, down and up again on the local test database (T-003 AC-1, T-004 AC-1)."""
+"""The Alembic migrations go up, down and up again on the local test database (T-003, T-004, T-005 AC-1)."""
 
 import asyncio
 
 from alembic import command
-from sqlalchemy import BigInteger, Integer, LargeBinary, Text, inspect
+from sqlalchemy import BigInteger, DateTime, Integer, LargeBinary, Text, inspect
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.dbsupport import alembic_config, database_url_or_skip
@@ -65,14 +65,89 @@ def check_dead_letters(url: str) -> None:
     assert table["unique"] == [["topic", "partition", "offset"]]
 
 
+def check_columns(url: str, table: str, expected: dict, nullable: list[str], key: str) -> None:
+    """expected maps each column, in order, to its SQLAlchemy type."""
+    columns = info(url, table)["columns"]
+    assert list(columns) == list(expected), f"{table} columns"
+    assert [name for name, c in columns.items() if c["primary_key"]] == [key]
+    for name, kind in expected.items():
+        assert isinstance(columns[name]["type"], kind), f"{table}.{name} is {columns[name]['type']}"
+        if kind is DateTime:
+            assert columns[name]["type"].timezone is True, f"{table}.{name} needs a time zone"
+    assert [name for name, c in columns.items() if c["nullable"]] == nullable, f"{table} nullable columns"
+
+
+def check_projections(url: str) -> None:
+    # T-005 AC-1, D-025: orders_projection holds only what events carry.
+    check_columns(
+        url,
+        "orders_projection",
+        {"order_id": Text, "status": Text, "updated_at": DateTime},
+        nullable=[],
+        key="order_id",
+    )
+    check_columns(
+        url,
+        "order_events_log",
+        {
+            "event_id": Text,
+            "order_id": Text,
+            "action": Text,
+            "from_status": Text,
+            "to_status": Text,
+            "actor_role": Text,
+            "request_id": Text,
+            "occurred_at": DateTime,
+        },
+        nullable=["from_status", "to_status", "actor_role", "request_id"],
+        key="event_id",
+    )
+    check_columns(
+        url,
+        "stock_projection",
+        {"product_id": BigInteger, "sku": Text, "name": Text, "stock_qty": Integer, "updated_at": DateTime},
+        nullable=[],
+        key="product_id",
+    )
+    # The order timeline is read by order, in time order.
+    assert ["order_id", "occurred_at"] in indexes(url, "order_events_log")
+
+
+async def table_indexes(url: str, table: str) -> list[list[str]]:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return await conn.run_sync(lambda c: [i["column_names"] for i in inspect(c).get_indexes(table)])
+    finally:
+        await engine.dispose()
+
+
+def indexes(url: str, table: str) -> list[list[str]]:
+    return asyncio.run(table_indexes(url, table))
+
+
+PROJECTIONS = ("orders_projection", "order_events_log", "stock_projection")
+
+
 def test_upgrade_downgrade_upgrade():
     url = database_url_or_skip()
     config = alembic_config(url)
 
     command.upgrade(config, "head")
+    check_projections(url)
     check_dead_letters(url)
 
-    # One step down removes only dead_letters.
+    # One step down removes only the projection tables.
+    command.downgrade(config, "0002")
+    for table in PROJECTIONS:
+        assert info(url, table) == {}, f"downgrade 0002 left {table} behind"
+    check_dead_letters(url)
+    check_processed_events(url)
+
+    command.upgrade(config, "head")
+    check_projections(url)
+
+    # Down past 0002 removes dead_letters too.
     command.downgrade(config, "0001")
     assert info(url, "dead_letters") == {}, "downgrade 0001 left dead_letters behind"
     check_processed_events(url)
@@ -83,3 +158,4 @@ def test_upgrade_downgrade_upgrade():
     command.upgrade(config, "head")
     check_processed_events(url)
     check_dead_letters(url)
+    check_projections(url)

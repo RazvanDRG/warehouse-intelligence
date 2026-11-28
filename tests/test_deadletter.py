@@ -1,6 +1,7 @@
 """T-004: unreadable messages and handlers that keep failing go to dead_letters; a database outage stops."""
 
 import asyncio
+import socket
 
 import pytest
 from alembic import command
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from adapters.warehouse.kafka_source import KafkaEventSource
 from core.db.tables import dead_letters, processed_events
-from core.deadletter import DeadLetterSink, PostgresDeadLetterSink
+from core.deadletter import HANDLER_TIMEOUT, DeadLetterSink, PermanentError, PostgresDeadLetterSink, is_outage
 from core.events import Position
 from core.idempotency import idempotent
 from tests.dbsupport import alembic_config, database_url_or_skip
@@ -82,8 +83,10 @@ def test_postgres_sink_is_a_dead_letter_sink():
         (b'{"event_id": ', "JSON"),
         (encode({k: v for k, v in envelope().items() if k != "event_id"}), "event_id"),
         (encode(envelope(order_id=[1, 2])), "order_id"),
+        # T-005 AC-11: deep nesting is dead-lettered instead of stopping the reader.
+        (b"[" * 100_000 + b"]" * 100_000, "nested"),
     ],
-    ids=["broken-json", "missing-field", "wrong-type"],
+    ids=["broken-json", "missing-field", "wrong-type", "deeply-nested"],
 )
 def test_unreadable_message_is_dead_lettered_and_consumer_continues(value, error_part):
     consumer = FakeConsumer(
@@ -251,6 +254,132 @@ def test_database_error_caused_by_the_event_is_dead_lettered():
     assert sleep.waits == [0.5, 1.0]
     assert len(sink.records) == 1
     assert "DBAPIError" in sink.records[0][2]
+    assert consumer.commits == [{(TOPIC, 0): 1}]
+
+
+def test_file_error_in_handler_is_not_an_outage():
+    # T-005 AC-10: only network errors stop the reader; a missing file is a bad event, retried then dead-lettered.
+    consumer = FakeConsumer([FakeMessage(encode(envelope()))])
+    sink, sleep = FakeSink(), FakeSleep()
+
+    async def handler(event):
+        raise FileNotFoundError("missing.json")
+
+    run(consumer, handler, sink, sleep)
+
+    assert sleep.waits == [0.5, 1.0]
+    assert len(sink.records) == 1
+    assert "FileNotFoundError" in sink.records[0][2]
+    assert consumer.commits == [{(TOPIC, 0): 1}]
+
+
+@pytest.mark.parametrize(
+    ("error", "outage"),
+    [
+        (ConnectionResetError("reset"), True),
+        (ConnectionRefusedError("refused"), True),
+        (socket.gaierror("name not known"), True),
+        (TimeoutError("timed out"), True),
+        (FileNotFoundError("missing.json"), False),
+        (PermissionError("denied"), False),
+        (IsADirectoryError("a folder"), False),
+    ],
+    ids=["reset", "refused", "dns", "timeout", "file-not-found", "permission", "is-a-directory"],
+)
+def test_only_network_errors_are_outages(error, outage):
+    assert is_outage(error) is outage
+
+
+# T-005 AC-8, D-027: an error that will fail on every try is dead-lettered at once
+
+
+def test_permanent_error_is_dead_lettered_without_retries():
+    value = encode(envelope())
+    consumer = FakeConsumer([FakeMessage(value, offset=0), FakeMessage(encode(envelope(event_id=OTHER_ID)), offset=1)])
+    sink, sleep, calls = FakeSink(), FakeSleep(), []
+
+    async def handler(event):
+        calls.append(event.event_id)
+        if event.event_id == EVENT_ID:
+            raise PermanentError("payload has no products")
+
+    run(consumer, handler, sink, sleep)
+
+    assert calls == [EVENT_ID, OTHER_ID]
+    assert sleep.waits == []
+    assert [(p, v) for p, v, _ in sink.records] == [(Position(TOPIC, 0, 0), value)]
+    assert "payload has no products" in sink.records[0][2]
+    assert "PermanentError" in sink.records[0][2]
+    assert "3 tries" not in sink.records[0][2]
+    assert consumer.commits == [{(TOPIC, 0): 1}, {(TOPIC, 0): 2}]
+
+
+def test_permanent_error_subclass_skips_retries_too():
+    class BadPayload(PermanentError):
+        pass
+
+    consumer = FakeConsumer([FakeMessage(encode(envelope()))])
+    sink, sleep = FakeSink(), FakeSleep()
+
+    async def handler(event):
+        raise BadPayload("wrong type")
+
+    run(consumer, handler, sink, sleep)
+
+    assert sleep.waits == []
+    assert "BadPayload" in sink.records[0][2]
+
+
+# T-005 AC-10, D-029: each handler try has a time limit; a timeout stops the reader like an outage
+
+
+def test_handler_time_limit_is_30_seconds():
+    assert HANDLER_TIMEOUT == 30.0
+
+
+def test_hanging_handler_stops_the_reader_without_dead_letter():
+    consumer = FakeConsumer([FakeMessage(encode(envelope())), FakeMessage(encode(envelope(event_id=OTHER_ID)))])
+    sink, sleep, calls = FakeSink(), FakeSleep(), []
+
+    async def hanging(event):
+        calls.append(event.event_id)
+        await asyncio.sleep(10)
+
+    source = KafkaEventSource(consumer, dead_letters=sink, sleep=sleep, handler_timeout=0.05)
+    with pytest.raises(TimeoutError):
+        asyncio.run(source.consume(hanging))
+
+    assert calls == [EVENT_ID]
+    assert sleep.waits == []
+    assert sink.records == []
+    assert consumer.commits == []
+    assert consumer.calls == ["start", "stop"]
+
+
+def test_hanging_handler_stops_the_reader_without_a_sink():
+    consumer = FakeConsumer([FakeMessage(encode(envelope()))])
+
+    async def hanging(event):
+        await asyncio.sleep(10)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(KafkaEventSource(consumer, handler_timeout=0.05).consume(hanging))
+    assert consumer.commits == []
+
+
+def test_handler_within_the_time_limit_is_handled():
+    consumer = FakeConsumer([FakeMessage(encode(envelope()))])
+    sink, seen = FakeSink(), []
+
+    async def quick(event):
+        await asyncio.sleep(0)
+        seen.append(event.event_id)
+
+    source = KafkaEventSource(consumer, dead_letters=sink, sleep=FakeSleep(), handler_timeout=5)
+    asyncio.run(source.consume(quick))
+
+    assert seen == [EVENT_ID]
+    assert sink.records == []
     assert consumer.commits == [{(TOPIC, 0): 1}]
 
 

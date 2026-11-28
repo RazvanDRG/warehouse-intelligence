@@ -6,16 +6,63 @@ processed_events in the same transaction as the handler's writes, so both are sa
 The source commits its offset only after the wrapper returns, that is after the transaction commits.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from core.db.tables import processed_events
-from core.events import Event, EventHandler
+from core.events import Event, EventHandler, Position
 
-# A handler that writes through the connection it is given, inside the wrapper's transaction.
-TransactionalHandler = Callable[[Event, AsyncConnection], Awaitable[None]]
+logger = logging.getLogger(__name__)
+
+
+class Writer:
+    """What a handler gets: it runs statements inside the wrapper's transaction and nothing else.
+
+    It has no commit, rollback or begin, so a handler cannot save its writes without the
+    processed_events row, or the other way round (T-005).
+    """
+
+    __slots__ = ("_conn",)
+
+    def __init__(self, conn: AsyncConnection):
+        self._conn = conn
+
+    async def execute(self, statement: Any, parameters: Any = None) -> Result:
+        if parameters is None:
+            return await self._conn.execute(statement)
+        return await self._conn.execute(statement, parameters)
+
+
+# A handler that writes through the writer it is given, inside the wrapper's transaction.
+TransactionalHandler = Callable[[Event, Writer], Awaitable[None]]
+
+
+def _where(position: Position) -> str:
+    return f"{position.topic}/{position.partition}/{position.offset}"
+
+
+async def _log_skip(conn: AsyncConnection, event: Event) -> None:
+    stored = (
+        await conn.execute(
+            select(processed_events.c.topic, processed_events.c.partition, processed_events.c.offset).where(
+                processed_events.c.event_id == event.event_id
+            )
+        )
+    ).first()
+    first = _where(Position(*stored)) if stored is not None else "unknown"
+    # Shows a wrong upstream event_id: two different messages that share one id.
+    logger.debug(
+        "skipped event %s: already handled at %s, delivered again at %s",
+        event.event_id,
+        first,
+        _where(event.position),
+    )
 
 
 def idempotent(engine: AsyncEngine, handler: TransactionalHandler) -> EventHandler:
@@ -35,8 +82,10 @@ def idempotent(engine: AsyncEngine, handler: TransactionalHandler) -> EventHandl
                 .returning(processed_events.c.event_id)
             )
             if (await conn.execute(statement)).first() is None:
-                # Already handled: skip it; the empty transaction commits and the source moves on.
+                # Already handled: skip it; the transaction commits and the source moves on.
+                if logger.isEnabledFor(logging.DEBUG):
+                    await _log_skip(conn, event)
                 return
-            await handler(event, conn)
+            await handler(event, Writer(conn))
 
     return handle
