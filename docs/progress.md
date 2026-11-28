@@ -129,3 +129,20 @@ One entry per session, newest last. Written by `/handoff`.
   - /docs-check: architecture section 14 lacks dead_letters partition, offset and unique rule; processed_events partition and offset still open from T-003.
   - Follow-ups for Week 2 Thu and Sat are in docs/tasks/T-004-d3.w2.md (wire the sink, narrow OSError, handler time limit, RecursionError, trim error text).
 - Next step: type /task-review on task/T-004-d3w2-dead-letter (the checker can now cite CI run 46164377423), then /pr with the drafted description (docs/tasks/T-004-d3.w2.md).
+
+## 2026-11-28 T-004 reviewed, merged, cleaned up
+- Done: /task-review loop 3 (rerun asked by the user, database tests run locally: 87 passed, none skipped): evaluator PASS on AC-1..AC-7, risk PASS (5 LOW, all already in Follow-ups), commit 35966fc. PR #4 opened, CI green, squash-merged by the user; branch and current-task.json removed, T-004 Status done.
+- Changed:
+  - Backend: none
+  - Frontend: none
+  - Database: none
+  - Tests: none
+  - Config/CI: none
+  - Docs: task file test count 78 to 87, loop 3 review line, Status done (docs/tasks/T-004-d3.w2.md); this note
+- Plan: did Week 2 Wed (Dead-letter: invalid message, broken payload, limited retry), merged; next Week 2 Thu (Projections: orders, stock, audit)
+- State: main at 684cd49 plus this note; no active task; no failing tests; extensions.txt untracked, not part of any task.
+- Decisions taken by the user: none new.
+- Open questions:
+  - /docs-check: architecture section 14 lacks dead_letters partition, offset and unique rule; processed_events partition and offset still open from T-003.
+  - Guard false alarms and PowerShell encoding: use the Edit and Write tools for docs.
+- Next step: /start then /day for Week 2 Thu; carry the T-004 follow-ups (wire PostgresDeadLetterSink in adapters/warehouse/kafka_source.py, narrow OSError and add a handler time limit in core/deadletter.py, RecursionError in adapters/warehouse/events.py), listed in docs/tasks/T-004-d3.w2.md.
