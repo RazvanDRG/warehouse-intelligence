@@ -146,3 +146,20 @@ One entry per session, newest last. Written by `/handoff`.
   - /docs-check: architecture section 14 lacks dead_letters partition, offset and unique rule; processed_events partition and offset still open from T-003.
   - Guard false alarms and PowerShell encoding: use the Edit and Write tools for docs.
 - Next step: /start then /day for Week 2 Thu; carry the T-004 follow-ups (wire PostgresDeadLetterSink in adapters/warehouse/kafka_source.py, narrow OSError and add a handler time limit in core/deadletter.py, RecursionError in adapters/warehouse/events.py), listed in docs/tasks/T-004-d3.w2.md.
+
+## 2026-11-29 T-005 projections built, reviewed, merged
+- Done: T-005 (d4.w2) agreed with 7 answers, built test-first, /task-review loop 1 evaluator PASS and risk PASS (4 LOW), PR #5 CI green, merged with /merge (squash ca4d51e); cleanup removed the branch and current-task.json, T-005 Status done. Local main rebased so the unpushed 2026-11-28 note sits on top of the merge.
+- Changed:
+  - Backend: System 1 events now fill order status (stored as NEW), stock per product and an order history, with newest event winning; the reader is assembled with the dead-letter store; broken payloads and unknown types skip retries; a 30s limit per handler try stops the reader; only network errors count as outages; handlers get a writer without commit; deep JSON is dead-lettered (adapters/warehouse/projections/, adapters/warehouse/ingest.py, core/deadletter.py, core/idempotency.py, adapters/warehouse/kafka_source.py, adapters/warehouse/events.py)
+  - Frontend: none
+  - Database: new tables orders_projection, order_events_log (index order_id + occurred_at), stock_projection; applied on local wi_test only (alembic/versions/0003_projections.py)
+  - Tests: projections, assembled reader, migration 0003, retries, time limit, outages, writer, deep JSON; 139 in total (tests/test_projections.py, tests/test_ingest.py and 5 more)
+  - Config/CI: none
+  - Docs: README features, decisions, testing, limits, 139 tests; D-023 to D-029; T-005 task file (README.md, docs/decisions.md, docs/tasks/T-005-d4.w2.md)
+- Plan: did Week 2 Thu (Projections: orders, stock, audit); next Week 2 Fri (Integration test: I produce events, check the projection; full replay)
+- State: main at 24f3eae plus this note, 2 commits ahead of GitHub (both notes unpushed); no active task; no failing tests; extensions.txt untracked, not part of any task.
+- Decisions taken by the user: D-023 status without prefix, D-024 newest event wins, D-025 order columns left out, D-026 history row for every event, D-027 broken payload straight to dead-letter, D-028 unknown type dead-lettered, D-029 30s time limit as outage.
+- Open questions:
+  - /docs-check: section 14 orders_projection columns (D-025), order_events_log index, plus the dead_letters and processed_events items from T-003 and T-004.
+  - In PowerShell `$env:X=''` deletes the variable; it once made the tests hit wi_test unasked. Run database-free tests by selecting files.
+- Next step: /start then /day for Week 2 Fri; carry the T-005 follow-ups (tie on occurred_at in adapters/warehouse/projections/handlers.py, ssl.SSLError and errno outages in core/deadletter.py), listed in docs/tasks/T-005-d4.w2.md.
