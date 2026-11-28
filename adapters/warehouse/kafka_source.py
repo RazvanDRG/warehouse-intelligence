@@ -13,17 +13,32 @@ from aiokafka import AIOKafkaConsumer, TopicPartition
 
 from adapters.warehouse.events import EnvelopeError, parse_message
 from adapters.warehouse.kafka_config import KafkaSettings
-from core.deadletter import DeadLetterSink, Sleep, handler_error_text, run_with_retries
+from core.deadletter import (
+    HANDLER_TIMEOUT,
+    DeadLetterSink,
+    Sleep,
+    handler_error_text,
+    run_with_retries,
+    run_with_time_limit,
+)
 from core.events import EventHandler, Position
 
 
 class KafkaEventSource:
-    def __init__(self, consumer: Any, dead_letters: DeadLetterSink | None = None, sleep: Sleep = asyncio.sleep):
+    def __init__(
+        self,
+        consumer: Any,
+        dead_letters: DeadLetterSink | None = None,
+        sleep: Sleep = asyncio.sleep,
+        handler_timeout: float = HANDLER_TIMEOUT,
+    ):
         # Any object with start, stop, commit and async iteration (AIOKafkaConsumer, or a fake in tests).
         self._consumer = consumer
         self._dead_letters = dead_letters
         # The wait between handler tries; tests pass a fake that records it.
         self._sleep = sleep
+        # The time limit of one handler try; a timeout stops the consumer (D-029).
+        self._handler_timeout = handler_timeout
 
     @classmethod
     def from_settings(
@@ -48,9 +63,9 @@ class KafkaEventSource:
                 else:
                     event = replace(event, position=position)
                     if self._dead_letters is None:
-                        await handler(event)
+                        await run_with_time_limit(handler, event, self._handler_timeout)
                     else:
-                        error = await run_with_retries(handler, event, self._sleep)
+                        error = await run_with_retries(handler, event, self._sleep, self._handler_timeout)
                         if error is not None:
                             await self._dead_letters.record(position, message.value, handler_error_text(error))
                 # Kafka stores the next offset to read, so a restart resumes after this message.

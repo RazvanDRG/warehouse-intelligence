@@ -42,6 +42,9 @@ def parse_message(value: bytes | None) -> Event:
         raw = json.loads(value)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise EnvelopeError(f"message is not valid JSON: {exc}") from None
+    except RecursionError:
+        # json.loads gives up on deep nesting; the message is unreadable, not a reason to stop.
+        raise EnvelopeError("message is nested too deeply to read") from None
     try:
         envelope = WarehouseEnvelope.model_validate(raw)
     except ValidationError as exc:

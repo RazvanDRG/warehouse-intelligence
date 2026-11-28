@@ -1,12 +1,15 @@
 """Test database access: a local Postgres only, named *_test, from TEST_DATABASE_URL (D-016)."""
 
+import asyncio
 import os
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.config import Config
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 # localhost for a developer machine, postgres for the compose or CI service.
@@ -39,6 +42,24 @@ def database_url_or_skip() -> str:
             pytest.fail("TEST_DATABASE_URL is required in CI: the database tests must run there")
         pytest.skip("TEST_DATABASE_URL not set: database tests need the local Postgres (see .env.example)")
     return check_test_database_url(url)
+
+
+def upgraded_and_emptied(tables) -> str:
+    """The test database URL after `alembic upgrade head`, with every row of the given tables deleted."""
+    url = database_url_or_skip()
+    command.upgrade(alembic_config(url), "head")
+
+    async def empty():
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as conn:
+                for table in tables:
+                    await conn.execute(table.delete())
+        finally:
+            await engine.dispose()
+
+    asyncio.run(empty())
+    return url
 
 
 def alembic_config(url: str) -> Config:
