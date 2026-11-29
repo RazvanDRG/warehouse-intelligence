@@ -21,13 +21,7 @@ Never: write to System 1 except through ActionClient with an idempotency key, by
 - `docs/plan.md`: only the current day, with `/day`.
 - `docs/progress.md`: last entry only.
 - `docs/decisions.md`: decisions the user took (D-001...), grep the ID or topic first.
-
-## Commands
-- Start the stack: `docker compose --env-file .env -f infra/docker-compose.yml up -d` (stop: same with `down`)
-- Migrations: `.venv/Scripts/python -m alembic upgrade head`
-- Tests: `.venv/Scripts/python -m pytest -q -rs` (`-rs` lists skipped tests with the reason). The Kafka tests need the `kafka` service up and `TEST_KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092` in `.env`; the database tests need `postgres` and `TEST_DATABASE_URL`. Without them those tests skip.
-- Lint: `.venv/Scripts/ruff.exe check .` and `.venv/Scripts/ruff.exe format --check .`
-- Boundary check: `.venv/Scripts/python tools/boundary_check.py`
+- `README.md`: commands in Running Locally and Run tests (database and Kafka tests included); grep -n '^#' README.md first.
 
 ## Definition of done
 Works, has tests, docs updated if behavior changed, lint passes, CI green.
