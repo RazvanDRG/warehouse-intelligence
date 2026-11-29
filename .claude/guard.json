@@ -13,6 +13,6 @@
   ],
   "local_services": {
     "compose_file": "infra/docker-compose.yml",
-    "services": ["postgres"]
+    "services": ["postgres", "kafka"]
   }
 }

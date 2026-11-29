@@ -259,3 +259,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: let allow_partial skip it too (a typo would still wipe the tables); leave it as is (risk review MEDIUM).
 - Affects: adapters/warehouse/replay.py
 - Context: T-008 review loop 1
+
+## 2026-11-29 D-038: WI identity checks tokens with System 1, cached in memory
+- Decision: WI validates the System 1 token with GET /auth/me from adapters/warehouse/identity_client*.py (new System 1 call site, marked critical), caches the answer briefly in the API process, and guards routes with require_role; /metrics and /ops/ready become admin only. Planned for Week 3 Mon.
+- Why: the architecture's Identity section; the README limit "protect /ops/ready and /metrics before deploy".
+- Not chosen: cache in Redis (Redis stays limited to semantic cache, rate limiting and token budget); put the call in action_client (that file is for writes by the service account).
+- Affects: CLAUDE.md (Calls System 1, Critical), Word plan Week 3 Mon, later core/security/ and adapters/warehouse/
+- Context: plan update before Week 3

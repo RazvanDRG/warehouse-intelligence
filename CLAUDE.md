@@ -5,15 +5,15 @@ Rules, guardrails and workflows come from claude-dev-kit. CONNECT.md links the k
 
 ## Kit rules (the guard reads these lines, so edits ask for approval)
 Project: Warehouse Intelligence: AI system that attaches to the Warehouse Operations Service (System 1). RAG, hybrid search, agents with human approval, evaluation, observability, security, MCP. Job-search portfolio for AI Engineer roles.
-Focus now: Week 1 Sat of docs/plan.md: repo skeleton (compose, /ops/live and /ops/ready, CI, core/ and adapters/warehouse/ layout). System 1 fixes are done.
-Critical (ask before every change): adapters/warehouse/action_client*.py, adapters/warehouse/events*.py, core/agent/, core/llm/gateway*.py, core/sql/, core/security/, approval*.py
+Focus now: the current task in .claude/current-task.json; with no task, the next plan day from /day.
+Critical (ask before every change): adapters/warehouse/action_client*.py, adapters/warehouse/identity_client*.py, adapters/warehouse/events*.py, core/agent/, core/llm/gateway*.py, core/sql/, core/security/, approval*.py, adapters/warehouse/replay.py
 Database files: **/alembic/**, **/db/**, **/models/**
 Databases: local Postgres with pgvector and Redis in docker compose; no shared or production database reachable from here.
-Check command: .venv/Scripts/python.exe -m pytest -q && .venv/Scripts/python.exe tools/boundary_check.py
+Check command: .venv/Scripts/python.exe -m pytest -q -rs && .venv/Scripts/ruff.exe check . && .venv/Scripts/ruff.exe format --check . && .venv/Scripts/python.exe tools/boundary_check.py
 Merge: squash
-Calls System 1 only from: adapters/warehouse/action_client*.py, adapters/warehouse/simulator_client*.py
+Calls System 1 only from: adapters/warehouse/action_client*.py, adapters/warehouse/simulator_client*.py, adapters/warehouse/identity_client*.py
 The simulator client talks only to a local System 1 (localhost:8000), never the deployed one.
-Always ask before: changing agent prompts in core/agent/; any System 1 payload, status or API assumption not in docs/architecture.md section 4.
+Always ask before: changing agent prompts in core/agent/; any System 1 payload, status or API assumption not in docs/architecture.md section 4; anything on Aiven: topics, ACLs, consumer groups other than WI's (shared with System 1).
 Never: write to System 1 except through ActionClient with an idempotency key, by the service account, or through the simulator client to a local System 1 (localhost:8000); write to the deployed System 1 from the simulator; use real LLM quota in tests or CI; add paid services; guess System 1 fields.
 
 ## Read on demand (grep headings, read the section you need)
@@ -23,7 +23,11 @@ Never: write to System 1 except through ActionClient with an idempotency key, by
 - `docs/decisions.md`: decisions the user took (D-001...), grep the ID or topic first.
 
 ## Commands
-Fill in during week 1: run API, `make check` (then switch the Check command to it), `docker compose up -d`.
+- Start the stack: `docker compose --env-file .env -f infra/docker-compose.yml up -d` (stop: same with `down`)
+- Migrations: `.venv/Scripts/python -m alembic upgrade head`
+- Tests: `.venv/Scripts/python -m pytest -q -rs` (`-rs` lists skipped tests with the reason). The Kafka tests need the `kafka` service up and `TEST_KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092` in `.env`; the database tests need `postgres` and `TEST_DATABASE_URL`. Without them those tests skip.
+- Lint: `.venv/Scripts/ruff.exe check .` and `.venv/Scripts/ruff.exe format --check .`
+- Boundary check: `.venv/Scripts/python tools/boundary_check.py`
 
 ## Definition of done
 Works, has tests, docs updated if behavior changed, lint passes, CI green.
@@ -49,7 +53,7 @@ Works, has tests, docs updated if behavior changed, lint passes, CI green.
 - Keys live in `.env` (ignored), names only in `.env.example`. If a secret is committed, stop and tell the user: the key must be rotated.
 
 ## Git
-Small commits, short imperative message (`Add outbox retry test`). One branch per task (`feat/...`, `fix/...`). Merge to `main` only with green CI.
+Small commits, short imperative message (`Add outbox retry test`). One branch per task, named by /task (`task/T-00n-...`). Merge only with /merge after green CI.
 
 ## Honesty
 README states limits. Report results even when there is no gain.
