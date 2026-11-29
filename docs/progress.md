@@ -200,3 +200,20 @@ One entry per session, newest last. Written by `/handoff`.
   - Grafana lag dashboard (the day's optional platform item) not built.
   - The guard blocked a PowerShell append to docs/decisions.md ("[SECRETS]"); the user allowed Edit/Write instead.
 - Next step: /fix the replay partition lookup in adapters/warehouse/replay.py (use describe_topics like lag.py kafka_partitions) with a real-broker test in tests/test_integration.py, then Week 2 Sun.
+
+## 2026-11-29 T-008 replay refuses a trimmed or missing topic, merged
+- Done: /fix reproduced the bug on the real broker (partitions_for_topic None for all 4 topics, so replay deleted and ran); made it task T-008 (risk high) at the user's request; review loop 1 evaluator PASS, risk FAIL (MEDIUM: a topic Kafka does not report still let replay delete), fixed with the user's yes; loop 2 PASS/PASS; PR #8 CI green, merged with /merge (squash 216fd08), branch and current-task.json removed.
+- Changed:
+  - Backend: D-033 check reads partitions through the admin client (kafka_partitions); a configured topic Kafka does not report refuses replay, even with allow_partial (adapters/warehouse/replay.py)
+  - Frontend: none
+  - Database: none
+  - Tests: real-broker trimmed topic refused with the row kept; no or some topics reported refused before the database, 4 cases; 196 in total (tests/test_integration.py, tests/test_replay.py)
+  - Config/CI: none
+  - Docs: README replay feature, testing, limit line, count 196; D-037; T-008 task file marked done (README.md, docs/decisions.md, docs/tasks/T-008.md)
+- Plan: did a fix outside the plan days (Week 2 Sat follow-up); next Week 2 Sun (Document the event contract in the README; week 3 plan)
+- State: main at 216fd08 plus this note; no active task; 196 tests pass; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-037 Replay refuses a topic Kafka does not report.
+- Open questions:
+  - T-008 LOW follow-ups (next task): empty KAFKA_TOPICS still lets replay delete; a leaderless partition gives a raw Kafka error instead of ReplayRefused (docs/tasks/T-008.md).
+  - Still open from before: T-006 advisory lock and half-built replay, 4 T-007 LOW follow-ups, Grafana lag dashboard.
+- Next step: /day for Week 2 Sun: document the event contract in README.md (from docs/architecture.md section 4) and draft the week 3 plan.
