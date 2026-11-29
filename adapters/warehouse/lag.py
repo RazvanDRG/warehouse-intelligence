@@ -34,8 +34,9 @@ def _client_kwargs(settings: KafkaSettings) -> dict:
 async def kafka_partitions(settings: KafkaSettings) -> list[TopicPartition]:
     """The partitions of every configured topic; a topic that does not exist yet has none."""
     admin = AIOKafkaAdminClient(**_client_kwargs(settings))
-    await admin.start()
     try:
+        # start() inside the try: a readiness timeout can cancel it halfway, and close() must still run.
+        await admin.start()
         # Not consumer.topics(): it fetches the metadata but does not keep it, so partitions_for_topic stays empty.
         described = await admin.describe_topics(list(settings.topics))
     finally:
@@ -53,8 +54,8 @@ async def kafka_partition_offsets(settings: KafkaSettings) -> dict[Where, tuple[
     if not partitions:
         return {}
     consumer = AIOKafkaConsumer(group_id=None, enable_auto_commit=False, **_client_kwargs(settings))
-    await consumer.start()
     try:
+        await consumer.start()
         first = await consumer.beginning_offsets(partitions)
         end = await consumer.end_offsets(partitions)
     finally:
@@ -64,8 +65,8 @@ async def kafka_partition_offsets(settings: KafkaSettings) -> dict[Where, tuple[
 
 async def kafka_group_offsets(settings: KafkaSettings) -> dict[Where, int]:
     admin = AIOKafkaAdminClient(**_client_kwargs(settings))
-    await admin.start()
     try:
+        await admin.start()
         offsets = await admin.list_consumer_group_offsets(settings.group_id)
     except (CoordinatorNotAvailableError, CoordinatorLoadInProgressError):
         # A new broker builds its offsets store on first use; until then no group has saved anything.

@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from adapters.warehouse import lag
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import compute_lag, kafka_lag_probe
 from core.health import PartitionLag
@@ -80,3 +81,64 @@ def test_probe_raises_when_kafka_cannot_be_reached():
     probe = kafka_lag_probe(settings(), offsets=offsets, committed=committed)
     with pytest.raises(ConnectionError):
         asyncio.run(probe())
+
+
+# Risk review loop 1: a lag read cancelled by the readiness timeout while connecting still closes its client
+
+
+class HangingClient:
+    """Stands in for the Kafka admin client or consumer: start() never finishes, close and stop are recorded."""
+
+    instances: list["HangingClient"] = []
+
+    def __init__(self, *args, **kwargs):
+        self.closed = False
+        HangingClient.instances.append(self)
+
+    async def start(self):
+        await asyncio.sleep(60)
+
+    async def close(self):
+        self.closed = True
+
+    async def stop(self):
+        self.closed = True
+
+
+def cancel_while_connecting(coro):
+    async def run():
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(coro, 0.05)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("read", ["partitions", "group"])
+def test_admin_client_is_closed_when_cancelled_while_connecting(monkeypatch, read):
+    HangingClient.instances = []
+    monkeypatch.setattr(lag, "AIOKafkaAdminClient", HangingClient)
+    target = lag.kafka_partitions if read == "partitions" else lag.kafka_group_offsets
+    cancel_while_connecting(target(settings()))
+    assert [client.closed for client in HangingClient.instances] == [True]
+
+
+def test_consumer_is_stopped_when_cancelled_while_connecting(monkeypatch):
+    HangingClient.instances = []
+
+    async def one_partition(_settings):
+        return [lag.TopicPartition("wms.order.audit", 0)]
+
+    monkeypatch.setattr(lag, "kafka_partitions", one_partition)
+    monkeypatch.setattr(lag, "AIOKafkaConsumer", HangingClient)
+    cancel_while_connecting(lag.kafka_partition_offsets(settings()))
+    assert [client.closed for client in HangingClient.instances] == [True]
+
+
+def test_real_clients_can_be_closed_without_having_started():
+    # The cleanup above relies on this: close() and stop() on a client whose start() never finished.
+    async def run():
+        kwargs = {"bootstrap_servers": "127.0.0.1:1"}
+        await lag.AIOKafkaAdminClient(**kwargs).close()
+        await lag.AIOKafkaConsumer(group_id=None, **kwargs).stop()
+
+    asyncio.run(run())
