@@ -28,6 +28,15 @@ async def something_committed(_settings):
     return {("wms.order.audit", 0): 5}
 
 
+async def from_the_start(_settings):
+    return {"wms.order.audit/0": 0, "wms.stock.reserved/0": 0}
+
+
+async def trimmed(_settings):
+    # Kafka has dropped the first 120 messages of one topic (retention).
+    return {"wms.order.audit/0": 120, "wms.stock.reserved/0": 0}
+
+
 class Untouchable:
     """An engine that fails the test if the replay reaches the database."""
 
@@ -43,12 +52,41 @@ def test_replay_deletes_projections_and_processed_events_but_not_dead_letters():
 
 def test_replay_refuses_latest_offset_reset():
     with pytest.raises(ReplayRefused, match="earliest"):
-        asyncio.run(check_replay_settings(settings(auto_offset_reset="latest"), nothing_committed))
+        asyncio.run(check_replay_settings(settings(auto_offset_reset="latest"), nothing_committed, from_the_start))
 
 
 def test_replay_refuses_a_group_with_committed_offsets_before_deleting():
     with pytest.raises(ReplayRefused, match="already read"):
-        asyncio.run(replay(Untouchable(), settings(), consumer=FakeConsumer([]), committed=something_committed))
+        asyncio.run(
+            replay(
+                Untouchable(),
+                settings(),
+                consumer=FakeConsumer([]),
+                committed=something_committed,
+                earliest=from_the_start,
+            )
+        )
+
+
+# D-033: a topic Kafka has already trimmed is not rebuilt, unless allow_partial says so
+
+
+def test_replay_refuses_when_kafka_dropped_the_oldest_events_before_deleting():
+    with pytest.raises(ReplayRefused, match=r"wms\.order\.audit/0 starts at 120") as refused:
+        asyncio.run(
+            replay(Untouchable(), settings(), consumer=FakeConsumer([]), committed=nothing_committed, earliest=trimmed)
+        )
+    assert "allow_partial=True" in str(refused.value)
+    assert "stock.reserved" not in str(refused.value)
+
+
+def test_allow_partial_accepts_trimmed_topics():
+    asyncio.run(check_replay_settings(settings(), nothing_committed, trimmed, allow_partial=True))
+
+
+def test_allow_partial_still_refuses_a_group_that_already_read():
+    with pytest.raises(ReplayRefused, match="already read"):
+        asyncio.run(check_replay_settings(settings(), something_committed, trimmed, allow_partial=True))
 
 
 def test_replay_rebuilds_from_the_events_and_keeps_dead_letters():
@@ -64,7 +102,14 @@ def test_replay_rebuilds_from_the_events_and_keeps_dead_letters():
 
     async def work(engine):
         await PostgresDeadLetterSink(engine).record(Position("wms.order.audit", 0, 99), b"old", "an older failure")
-        await replay(engine, settings(), consumer=consumer, sleep=FakeSleep(), committed=nothing_committed)
+        await replay(
+            engine,
+            settings(),
+            consumer=consumer,
+            sleep=FakeSleep(),
+            committed=nothing_committed,
+            earliest=from_the_start,
+        )
         return await tables(engine)
 
     state = with_engine(url, work)

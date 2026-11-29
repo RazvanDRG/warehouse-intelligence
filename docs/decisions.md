@@ -224,3 +224,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: tie-breaker on event_id (schema change for a case that should not happen).
 - Affects: adapters/warehouse/projections/handlers.py
 - Context: T-006
+
+## 2026-11-29 D-033: Replay refuses when Kafka has dropped the oldest events
+- Decision: before deleting, replay checks that every partition still starts at offset 0; otherwise it refuses, unless called with allow_partial=True.
+- Why: Kafka keeps messages for a limited time; a rebuild from a trimmed topic would lose older history and stock for good, without a warning.
+- Not chosen: refuse with no switch (no way to rebuild on purpose); only a warning in the docs (data lost silently).
+- Affects: adapters/warehouse/replay.py
+- Context: T-006 review loop 1

@@ -34,7 +34,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (163 tests), Ruff (lint and format)
+- Pytest (166 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -56,7 +56,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - Dead letters: `core/deadletter.py` keeps a message that cannot be read (broken JSON, a wrong or missing field, an empty tombstone) in the `dead_letters` table with its topic, partition, offset, raw bytes and error. A handler that fails is tried 3 times (waits of 0.5 s and 1 s), then its message goes there too. The offset is committed only after the dead letter is saved, and each Kafka position is kept once. When WI's database cannot be reached, the reader stops instead, so an outage does not turn every event into a dead letter. An event that would fail the same way on every try (a broken payload, an unknown event type) goes there at once, without the 3 tries. Each try has a 30 s limit, and a try that runs out of time stops the reader like an outage
 - Projections: `adapters/warehouse/projections/` turns the 4 System 1 topics into 3 tables. `wms.order.audit` sets the order's status in `orders_projection` (stored as `NEW`, not `OrderStatus.NEW`); stock events set sku, name and stock per product in `stock_projection`; every event on an order adds one row to `order_events_log`. System 1 sends without a Kafka key, so events can arrive out of order: a current row changes only when the event is newer than the one that set it
 - The reader assembled: `adapters/warehouse/ingest.py` builds the Kafka reader with the dead-letter store, the duplicate check and the projections. Handlers get a writer that runs statements but cannot commit, so a write and its `processed_events` row are always saved together
-- Full replay: `adapters/warehouse/replay.py` deletes the rows of the 3 projection tables and `processed_events`, keeps `dead_letters`, then reads every topic again from the start and rebuilds the projections. Before deleting anything it refuses a consumer group that has already read, or `KAFKA_AUTO_OFFSET_RESET` other than `earliest`, since either would skip events
+- Full replay: `adapters/warehouse/replay.py` deletes the rows of the 3 projection tables and `processed_events`, keeps `dead_letters`, then reads every topic again from the start and rebuilds the projections. Before deleting anything it refuses a consumer group that has already read, or `KAFKA_AUTO_OFFSET_RESET` other than `earliest`, since either would skip events. It also refuses when a topic no longer starts at offset 0 (Kafka has already dropped its oldest messages), unless it is called with `allow_partial=True` (D-033)
 
 ### Replays are safe
 Kafka delivers at least once, so the same event can arrive again: a commit lost during a rebalance, or a new `KAFKA_GROUP_ID`, which starts from the earliest kept message and delivers every one of them again. `processed_events` makes both harmless: a repeated event_id is skipped, nothing is written twice, and its offset is still committed so the reader moves on. Changing `KAFKA_GROUP_ID` is therefore safe, only slower while the old messages are skipped.
@@ -85,7 +85,7 @@ A full replay goes further and rebuilds the projections from nothing. The integr
 - A Kafka message is marked done only after it has been handled or saved as a dead letter, so nothing is lost silently (D-010)
 - Dead letters keep the exact Kafka position and raw bytes, once per position; a failing handler gets 3 tries; a database outage stops the reader instead of filling the dead-letter table; the dead-letter store is passed to the event reader, so the generic `EventSource` interface did not change (D-018 to D-022)
 - Projections keep plain status names, let the newest event win on current rows, keep a history row for every event on an order, and leave out order columns no event carries (source company, reference, operator) until the REST reads add them; broken payloads and unknown event types are dead-lettered at once; a handler try is limited to 30 s and a timeout stops the reader (D-023 to D-029)
-- The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters; two events with the same time keep the first applied (D-030 to D-032)
+- The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters, and refuses when Kafka has dropped old events unless asked to rebuild a part; two events with the same time keep the first applied (D-030 to D-033)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -193,7 +193,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 163 tests, run in CI on every push
+- 166 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails
 - Integration, on a real local Kafka broker and a real Postgres: events sent to the broker fill the 3 projections and their offsets are committed; the same events sent twice change nothing; a broken message is dead-lettered and the reader carries on; a full replay with a new consumer group rebuilds identical tables; a replay with a group that has already read is refused before anything is deleted
@@ -225,7 +225,8 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup. `/metrics` is not built, so Prometheus scrapes only itself
 - Library versions and image tags are not pinned yet
 - The Kafka reader has run against a local broker in the tests, not against Aiven yet; `run_ingest` and `replay` assemble it, but no command or service starts them yet
-- A replay rebuilds only what Kafka still keeps: events older than the topic's retention are gone from the rebuilt tables
+- A replay rebuilds only what Kafka still keeps, so once a topic has dropped old messages a replay is refused; with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
+- Nothing in the code stops a replay while the live reader is running; stop the reader first
 - Two events with the same `occurred_at` keep the one applied first (D-032); System 1 stamps events under a row lock, so this should not happen
 - `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent

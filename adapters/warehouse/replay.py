@@ -5,13 +5,15 @@ the start with a consumer group that has never read, and projects each event aga
 a message dead-lettered again finds its row by position and adds nothing (D-022).
 
 Stop the live reader first: a reader still running would write into the tables while they are rebuilt.
-Kafka keeps messages for a limited time, so a replay rebuilds only what the topics still hold.
+Kafka keeps messages for a limited time. When a topic no longer starts at offset 0, the oldest events are
+gone and a rebuild would lose them for good, so replay refuses unless allow_partial=True (D-033).
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -28,6 +30,8 @@ REPLAY_TABLES = (order_events_log, orders_projection, stock_projection, processe
 _CONSUMER_ONLY = ("group_id", "enable_auto_commit", "auto_offset_reset")
 
 CommittedOffsets = Callable[[KafkaSettings], Awaitable[dict[Any, Any]]]
+# The first offset each partition still holds, keyed by "topic/partition".
+EarliestOffsets = Callable[[KafkaSettings], Awaitable[dict[str, int]]]
 
 
 class ReplayRefused(RuntimeError):
@@ -45,12 +49,45 @@ async def kafka_committed_offsets(settings: KafkaSettings) -> dict[Any, Any]:
         await admin.close()
 
 
-async def check_replay_settings(settings: KafkaSettings, committed: CommittedOffsets) -> None:
+async def kafka_earliest_offsets(settings: KafkaSettings) -> dict[str, int]:
+    """The first offset each partition of settings.topics still holds, read without joining any group."""
+    kwargs = {key: value for key, value in settings.consumer_kwargs().items() if key not in _CONSUMER_ONLY}
+    consumer = AIOKafkaConsumer(group_id=None, enable_auto_commit=False, **kwargs)
+    await consumer.start()
+    try:
+        # topics() refreshes the metadata, so the partitions of every topic are known.
+        await consumer.topics()
+        partitions = [
+            TopicPartition(topic, partition)
+            for topic in settings.topics
+            for partition in sorted(consumer.partitions_for_topic(topic) or ())
+        ]
+        offsets = await consumer.beginning_offsets(partitions) if partitions else {}
+    finally:
+        await consumer.stop()
+    return {f"{tp.topic}/{tp.partition}": offset for tp, offset in offsets.items()}
+
+
+async def check_replay_settings(
+    settings: KafkaSettings,
+    committed: CommittedOffsets,
+    earliest: EarliestOffsets,
+    allow_partial: bool = False,
+) -> None:
     if settings.auto_offset_reset != "earliest":
         raise ReplayRefused("replay needs KAFKA_AUTO_OFFSET_RESET=earliest, or it would skip the oldest events")
     if await committed(settings):
         raise ReplayRefused(
             f"consumer group {settings.group_id!r} has already read some events; give the replay a new group"
+        )
+    if allow_partial:
+        return
+    trimmed = {where: offset for where, offset in (await earliest(settings)).items() if offset > 0}
+    if trimmed:
+        where = ", ".join(f"{name} starts at {offset}" for name, offset in sorted(trimmed.items()))
+        raise ReplayRefused(
+            f"Kafka no longer holds the oldest events ({where}); a rebuild would lose them for good. "
+            "Pass allow_partial=True to rebuild from what is left"
         )
 
 
@@ -67,8 +104,13 @@ async def replay(
     consumer: Any = None,
     sleep: Sleep = asyncio.sleep,
     committed: CommittedOffsets = kafka_committed_offsets,
+    earliest: EarliestOffsets = kafka_earliest_offsets,
+    allow_partial: bool = False,
 ) -> None:
-    """Check the settings, empty the projections, then read until the source stops (or is cancelled)."""
-    await check_replay_settings(settings, committed)
+    """Check the settings, empty the projections, then read until the source stops (or is cancelled).
+
+    allow_partial=True rebuilds even when Kafka has dropped the oldest events: those are then lost.
+    """
+    await check_replay_settings(settings, committed, earliest, allow_partial)
     await reset_projections(engine)
     await run_ingest(engine, consumer=consumer, settings=settings, sleep=sleep)
