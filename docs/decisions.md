@@ -252,3 +252,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: a header check now - more work for a local-only service.
 - Affects: api/, README.md limits
 - Context: T-007
+
+## 2026-11-29 D-037: Replay refuses a topic Kafka does not report
+- Decision: before deleting, replay checks that Kafka reports every topic in KAFKA_TOPICS; a missing one (typo, no access, not ready) refuses the replay, even with allow_partial=True.
+- Why: without the topic the rebuild would delete rows it cannot bring back; same fail-open gap as the T-008 bug.
+- Not chosen: let allow_partial skip it too (a typo would still wipe the tables); leave it as is (risk review MEDIUM).
+- Affects: adapters/warehouse/replay.py
+- Context: T-008 review loop 1

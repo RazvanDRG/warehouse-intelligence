@@ -5,6 +5,7 @@ from the System 1 envelope in docs/architecture.md section 4.
 """
 
 import asyncio
+import re
 
 import pytest
 from aiokafka import TopicPartition
@@ -213,7 +214,7 @@ def test_replay_refuses_a_trimmed_topic_on_the_broker(broker, db_url):
                 await admin.delete_records({TopicPartition(audit_topic, 0): RecordsToDelete(before_offset=1)})
             finally:
                 await admin.close()
-            with pytest.raises(ReplayRefused, match=f"{audit_topic}/0 starts at 1"):
+            with pytest.raises(ReplayRefused, match=re.escape(f"{audit_topic}/0 starts at 1")):
                 # Bounded: a replay that is not refused would read forever.
                 await asyncio.wait_for(replay(engine, topics.settings()), timeout=30)
             return fresh, await tables(engine)
