@@ -1,6 +1,7 @@
 """T-005: System 1 events fill orders_projection, order_events_log and stock_projection (D-023 to D-028)."""
 
 import asyncio
+import random
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -323,6 +324,32 @@ def test_older_stock_event_does_not_overwrite_stock(db_url):
         (3, "SKU-030", "Test Cable", 4, at(T2)),
     ]
     assert len(state["history"]) == 2
+
+
+# T-006 AC-5, D-024: the order events arrive in does not change the current rows
+
+
+def test_order_of_arrival_does_not_change_current_rows():
+    events = [
+        audit(1, "OrderStatus.NEW", occurred_at=T1),
+        stock(2, "wms.stock.reserved", [product(1, 70), product(2, 9, "SKU-020", "Test Mouse")], occurred_at=T1),
+        audit(3, "OrderStatus.PICKED", "OrderStatus.NEW", occurred_at=T2),
+        stock(4, "wms.stock.released", [product(1, 78)], occurred_at=T2),
+        pick(5, [{"product_id": 1, "qty": 8}], occurred_at=T2),
+        audit(6, "OrderStatus.SHIPPED", "OrderStatus.PICKED", occurred_at=T3),
+    ]
+    shuffled = events[:]
+    random.Random(6).shuffle(shuffled)
+    states = []
+    for order in (events, list(reversed(events)), shuffled):
+        state = handle(upgraded_and_emptied(ALL_TABLES), *order)
+        states.append({key: state[key] for key in ("orders", "stock", "history", "processed")})
+    assert states[0] == states[1] == states[2]
+    assert states[0]["orders"] == [(str(ORDER), "SHIPPED", at(T3))]
+    assert states[0]["stock"] == [
+        (1, "SKU-010", "Test Laptop 105", 78, at(T2)),
+        (2, "SKU-020", "Test Mouse", 9, at(T1)),
+    ]
 
 
 # AC-6: the same event twice writes once

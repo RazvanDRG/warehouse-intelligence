@@ -5,7 +5,7 @@ An AI layer that attaches to the Warehouse Operations Service (System 1) and mak
 The flow it is built for:
 System 1 events → Kafka → index and projections → question or incident → answer with citations or a proposed action → human approval
 
-**Status:** week 2 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, but not yet run against a live broker. The AI modules come next (see Future Improvements).
+**Status:** week 2 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). The AI modules come next (see Future Improvements).
 
 ## 🌐 Live Demo
 
@@ -16,11 +16,12 @@ System 1 events → Kafka → index and projections → question or incident →
 ## ✅ Key Capabilities
 
 - Liveness and readiness endpoints: the API reports whether Postgres and Redis answer, within a timeout
-- The whole local stack starts with one command: API, Postgres with pgvector, Redis, Prometheus, Grafana
+- The whole local stack starts with one command: API, Postgres with pgvector, Redis, Kafka, Prometheus, Grafana
 - Runs side by side with System 1 on the same machine (different ports)
 - Reads System 1's Kafka events and handles each one only once, even when Kafka delivers it again or a new consumer group replays everything
 - A bad message never blocks the rest: unreadable messages and events whose handler keeps failing are kept in a dead-letter table with their error, and the reader moves on
 - Keeps its own copy of the warehouse from those events: the current status of each order, the current stock of each product, and the history of every order
+- Full replay: that copy can be thrown away and rebuilt from the events Kafka still holds, with the same result
 - Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check and a Docker build
 - One door to System 1: only one adapter file may call it, checked in CI
 
@@ -32,8 +33,8 @@ System 1 events → Kafka → index and projections → question or incident →
 - Python 3.11, FastAPI, SQLAlchemy 2 (async) with asyncpg, Redis, pydantic-settings
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
-- Docker (multi-stage image, non-root user) and Docker Compose
-- Pytest (139 tests), Ruff (lint and format)
+- Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
+- Pytest (166 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -55,9 +56,12 @@ System 1 events → Kafka → index and projections → question or incident →
 - Dead letters: `core/deadletter.py` keeps a message that cannot be read (broken JSON, a wrong or missing field, an empty tombstone) in the `dead_letters` table with its topic, partition, offset, raw bytes and error. A handler that fails is tried 3 times (waits of 0.5 s and 1 s), then its message goes there too. The offset is committed only after the dead letter is saved, and each Kafka position is kept once. When WI's database cannot be reached, the reader stops instead, so an outage does not turn every event into a dead letter. An event that would fail the same way on every try (a broken payload, an unknown event type) goes there at once, without the 3 tries. Each try has a 30 s limit, and a try that runs out of time stops the reader like an outage
 - Projections: `adapters/warehouse/projections/` turns the 4 System 1 topics into 3 tables. `wms.order.audit` sets the order's status in `orders_projection` (stored as `NEW`, not `OrderStatus.NEW`); stock events set sku, name and stock per product in `stock_projection`; every event on an order adds one row to `order_events_log`. System 1 sends without a Kafka key, so events can arrive out of order: a current row changes only when the event is newer than the one that set it
 - The reader assembled: `adapters/warehouse/ingest.py` builds the Kafka reader with the dead-letter store, the duplicate check and the projections. Handlers get a writer that runs statements but cannot commit, so a write and its `processed_events` row are always saved together
+- Full replay: `adapters/warehouse/replay.py` deletes the rows of the 3 projection tables and `processed_events`, keeps `dead_letters`, then reads every topic again from the start and rebuilds the projections. Before deleting anything it refuses a consumer group that has already read, or `KAFKA_AUTO_OFFSET_RESET` other than `earliest`, since either would skip events. It also refuses when a topic no longer starts at offset 0 (Kafka has already dropped its oldest messages), unless it is called with `allow_partial=True` (D-033)
 
 ### Replays are safe
 Kafka delivers at least once, so the same event can arrive again: a commit lost during a rebalance, or a new `KAFKA_GROUP_ID`, which starts from the earliest kept message and delivers every one of them again. `processed_events` makes both harmless: a repeated event_id is skipped, nothing is written twice, and its offset is still committed so the reader moves on. Changing `KAFKA_GROUP_ID` is therefore safe, only slower while the old messages are skipped.
+
+A full replay goes further and rebuilds the projections from nothing. The integration test checks that the rebuilt tables are identical to the ones built the first time, and that the same events in another order give the same current rows. Stop the live reader before a replay: a reader still running would write into the tables while they are rebuilt.
 
 ### Planned modules
 - **A. Warehouse Map:** live digital twins of zones, racks and orders
@@ -81,6 +85,7 @@ Kafka delivers at least once, so the same event can arrive again: a commit lost 
 - A Kafka message is marked done only after it has been handled or saved as a dead letter, so nothing is lost silently (D-010)
 - Dead letters keep the exact Kafka position and raw bytes, once per position; a failing handler gets 3 tries; a database outage stops the reader instead of filling the dead-letter table; the dead-letter store is passed to the event reader, so the generic `EventSource` interface did not change (D-018 to D-022)
 - Projections keep plain status names, let the newest event win on current rows, keep a history row for every event on an order, and leave out order columns no event carries (source company, reference, operator) until the REST reads add them; broken payloads and unknown event types are dead-lettered at once; a handler try is limited to 30 s and a timeout stops the reader (D-023 to D-029)
+- The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters, and refuses when Kafka has dropped old events unless asked to rebuild a part; two events with the same time keep the first applied (D-030 to D-033)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -146,7 +151,7 @@ curl localhost:8001/ops/ready # 200 when Postgres and Redis answer
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
-Ports avoid System 1 (5432, 8000): API 8001, Postgres 5433, Redis 6379, Prometheus 9090, Grafana 3000.
+Ports avoid System 1 (5432, 8000): API 8001, Postgres 5433, Redis 6379, Kafka 9092, Prometheus 9090, Grafana 3000.
 
 ### Run tests
 ```sh
@@ -162,11 +167,18 @@ docker compose --env-file .env -f infra/docker-compose.yml exec postgres created
 ```
 The tests refuse any database that is not local or whose name does not end in `_test`, because they drop and recreate tables.
 
+The Kafka integration tests need the local broker. Without it they are skipped locally (CI always runs them):
+```sh
+docker compose --env-file .env -f infra/docker-compose.yml up -d postgres kafka
+# then in .env: TEST_KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:9092 (localhost works too, but is slower on Windows)
+```
+They refuse any broker that is not local, and each test uses topics of its own, deleted at the end.
+
 ---
 
 ## ⚙️ CI
 
-GitHub Actions on every push and pull request: `ruff check`, `ruff format --check`, `pytest` (with a throwaway Postgres service for the database tests), the boundary check, and a `docker build` of the image. No secrets and no LLM keys in CI.
+GitHub Actions on every push and pull request: `ruff check`, `ruff format --check`, `pytest` (with a throwaway Postgres and a throwaway Kafka broker as services), the boundary check, and a `docker build` of the image. No secrets and no LLM keys in CI.
 
 ---
 
@@ -181,9 +193,11 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 139 tests, run in CI on every push
+- 166 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
-- The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails; no real Kafka needed
+- The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails
+- Integration, on a real local Kafka broker and a real Postgres: events sent to the broker fill the 3 projections and their offsets are committed; the same events sent twice change nothing; a broken message is dead-lettered and the reader carries on; a full replay with a new consumer group rebuilds identical tables; a replay with a group that has already read is refused before anything is deleted
+- The same events in 3 orders (as sent, reversed, shuffled) give the same current rows
 - The migration is tested up, down and up again, and the duplicate check runs on a real Postgres: first delivery, a repeated event skipped, a failing handler saving nothing, a replay through a new consumer group handling each event once
 - The offset is committed only after the database transaction, checked with a fake engine that logs the order
 - Dead letters: broken JSON, wrong fields and tombstones are saved and the reader moves on; a handler retried once, or dead-lettered after 3 tries; a database outage or a failed dead-letter write stops the reader with nothing committed; on a real Postgres, one row per Kafka position and a failing event dead-lettered while the next one is saved; a broken payload dead-lettered without retries, a missing-file error not taken for an outage, a hanging handler stopped after its time limit, deeply nested JSON dead-lettered
@@ -210,12 +224,15 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - `/ops/live` and `/ops/ready` are public, with no auth, like System 1's health ping
 - The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup. `/metrics` is not built, so Prometheus scrapes only itself
 - Library versions and image tags are not pinned yet
-- The Kafka reader has not run against a live broker yet (planned with the week 2 integration test); `run_ingest` assembles it, but no command or service starts it yet
+- The Kafka reader has run against a local broker in the tests, not against Aiven yet; `run_ingest` and `replay` assemble it, but no command or service starts them yet
+- A replay rebuilds only what Kafka still keeps, so once a topic has dropped old messages a replay is refused; with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
+- Nothing in the code stops a replay while the live reader is running; stop the reader first
+- Two events with the same `occurred_at` keep the one applied first (D-032); System 1 stamps events under a row lock, so this should not happen
 - `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
 - Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept
 - Dead letters can only be read in the table: nothing replays them yet, and there is no alert or metric for them yet (planned for week 2 Sat)
-- A database outage is recognised by its error: connection, network and pool-timeout errors, a dropped connection, or a Postgres error code of class 08 (connection), 53 (too many connections, no resources) or 57 (shutdown, still starting). A timeout also counts as an outage, so a handler that hangs for a bad event stops the reader on every restart until it is fixed. Any other error counts as a bad event and goes to dead letters after 3 tries
+- A database outage is recognised by its error: connection, network and pool-timeout errors, a TLS error, a network or host that cannot be reached, a dropped connection, or a Postgres error code of class 08 (connection), 53 (too many connections, no resources) or 57 (shutdown, still starting). A timeout also counts as an outage, so a handler that hangs for a bad event stops the reader on every restart until it is fixed. Any other error counts as a bad event and goes to dead letters after 3 tries
 - `processed_events` grows by one row per event and is never cleaned up yet
 
 ---

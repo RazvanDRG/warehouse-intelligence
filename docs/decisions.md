@@ -203,3 +203,31 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: treat a timeout as a normal failure (a hung database could dead-letter every event); a 10s limit.
 - Affects: core/deadletter.py, adapters/warehouse/kafka_source.py
 - Context: T-005
+
+## 2026-11-29 D-030: A real local Kafka broker for the integration tests
+- Decision: apache/kafka (one broker, no login) in docker compose on 127.0.0.1:9092 and as a CI service; tests reach it through TEST_KAFKA_BOOTSTRAP_SERVERS, localhost only.
+- Why: proves the real consumer group and the manual offset commit, which the fake consumer cannot.
+- Not chosen: the fake consumer only (cheaper, proves nothing new).
+- Affects: infra/docker-compose.yml, .github/workflows/ci.yml, tests/test_integration.py
+- Context: T-006
+
+## 2026-11-29 D-031: Full replay rebuilds the projections
+- Decision: replay deletes the rows of orders_projection, order_events_log, stock_projection and processed_events, keeps dead_letters, then rereads every topic from the start with a new consumer group.
+- Why: a rebuild from the events is the proof that the projections hold nothing the events do not.
+- Not chosen: replay only inside the test (no tool to rebuild); reread without delete (proves only that duplicates are skipped).
+- Affects: adapters/warehouse/replay.py
+- Context: T-006
+
+## 2026-11-29 D-032: Ties on occurred_at keep the first event applied
+- Decision: when two events carry the same occurred_at, the current row keeps the one applied first (the strict < of D-024 stays).
+- Why: System 1 stamps events under a row lock, so ties are very unlikely; a tie-breaker needs a new column and a migration.
+- Not chosen: tie-breaker on event_id (schema change for a case that should not happen).
+- Affects: adapters/warehouse/projections/handlers.py
+- Context: T-006
+
+## 2026-11-29 D-033: Replay refuses when Kafka has dropped the oldest events
+- Decision: before deleting, replay checks that every partition still starts at offset 0; otherwise it refuses, unless called with allow_partial=True.
+- Why: Kafka keeps messages for a limited time; a rebuild from a trimmed topic would lose older history and stock for good, without a warning.
+- Not chosen: refuse with no switch (no way to rebuild on purpose); only a warning in the docs (data lost silently).
+- Affects: adapters/warehouse/replay.py
+- Context: T-006 review loop 1
