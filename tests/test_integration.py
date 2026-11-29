@@ -7,10 +7,12 @@ from the System 1 envelope in docs/architecture.md section 4.
 import asyncio
 
 import pytest
+from aiokafka import TopicPartition
+from aiokafka.admin import AIOKafkaAdminClient, RecordsToDelete
 
 from adapters.warehouse.ingest import run_ingest
 from adapters.warehouse.lag import kafka_lag_probe
-from adapters.warehouse.replay import ReplayRefused, replay
+from adapters.warehouse.replay import ReplayRefused, kafka_earliest_offsets, replay
 from tests.dbsupport import upgraded_and_emptied
 from tests.kafkasupport import TopicSet, broker_or_skip, check_test_broker, run_until_committed
 from tests.test_projections import ALL_TABLES, ORDER, T1, T2, T3, at, audit, event_id, pick, product, stock, tables
@@ -191,6 +193,38 @@ def test_replay_refuses_a_group_that_already_read(broker, db_url):
     state = with_engine(db_url, work)
     # Refused before any delete: the projection is still there.
     assert state["orders"] == [(str(ORDER), "NEW", at(T1))]
+
+
+# D-033 on a real broker: every partition is found, and a trimmed topic is refused before any delete
+
+
+def test_replay_refuses_a_trimmed_topic_on_the_broker(broker, db_url):
+    topics = TopicSet(broker)
+
+    async def work(engine):
+        try:
+            await ingest_all(engine, topics, LIFE[:1] + LIFE[2:3])
+            fresh = await kafka_earliest_offsets(topics.settings())
+            audit_topic = topics.names["wms.order.audit"]
+            # What Kafka retention does to old messages: the first one of the audit topic is gone.
+            admin = AIOKafkaAdminClient(bootstrap_servers=broker)
+            await admin.start()
+            try:
+                await admin.delete_records({TopicPartition(audit_topic, 0): RecordsToDelete(before_offset=1)})
+            finally:
+                await admin.close()
+            with pytest.raises(ReplayRefused, match=f"{audit_topic}/0 starts at 1"):
+                # Bounded: a replay that is not refused would read forever.
+                await asyncio.wait_for(replay(engine, topics.settings()), timeout=30)
+            return fresh, await tables(engine)
+        finally:
+            await topics.delete()
+
+    fresh, state = with_engine(db_url, work)
+    assert len(fresh) == 4
+    assert set(fresh.values()) == {0}
+    # Refused before any delete: the projection is still there.
+    assert state["orders"] == [(str(ORDER), "PICKED", at(T2))]
 
 
 # T-007 AC-4: lag read from the real broker counts the unread events, and drops to 0 after ingest

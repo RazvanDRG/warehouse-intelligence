@@ -13,12 +13,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from aiokafka import AIOKafkaConsumer, TopicPartition
+from aiokafka import AIOKafkaConsumer
 from aiokafka.admin import AIOKafkaAdminClient
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from adapters.warehouse.ingest import run_ingest
 from adapters.warehouse.kafka_config import KafkaSettings
+from adapters.warehouse.lag import kafka_partitions
 from adapters.warehouse.projections.tables import order_events_log, orders_projection, stock_projection
 from core.db.tables import processed_events
 from core.deadletter import Sleep
@@ -51,18 +52,15 @@ async def kafka_committed_offsets(settings: KafkaSettings) -> dict[Any, Any]:
 
 async def kafka_earliest_offsets(settings: KafkaSettings) -> dict[str, int]:
     """The first offset each partition of settings.topics still holds, read without joining any group."""
+    # Partitions from the admin client: consumer.topics() does not keep them, so partitions_for_topic stays empty.
+    partitions = await kafka_partitions(settings)
+    if not partitions:
+        return {}
     kwargs = {key: value for key, value in settings.consumer_kwargs().items() if key not in _CONSUMER_ONLY}
     consumer = AIOKafkaConsumer(group_id=None, enable_auto_commit=False, **kwargs)
-    await consumer.start()
     try:
-        # topics() refreshes the metadata, so the partitions of every topic are known.
-        await consumer.topics()
-        partitions = [
-            TopicPartition(topic, partition)
-            for topic in settings.topics
-            for partition in sorted(consumer.partitions_for_topic(topic) or ())
-        ]
-        offsets = await consumer.beginning_offsets(partitions) if partitions else {}
+        await consumer.start()
+        offsets = await consumer.beginning_offsets(partitions)
     finally:
         await consumer.stop()
     return {f"{tp.topic}/{tp.partition}": offset for tp, offset in offsets.items()}
