@@ -273,3 +273,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: Redis now (revisit only if several API processes overload /auth/me, or if instant revocation is needed); fail open when System 1 is down (an outage would bypass roles).
 - Affects: Week 3 Mon, core/security/ (TokenCache, require_role), adapters/warehouse/identity_client*.py
 - Context: plan update before Week 3
+
+## 2026-11-29 D-040: Service-account reads live in read_client
+- Decision: all service-account reads from System 1 (orders, products) go through a new adapters/warehouse/read_client*.py, added to "Calls System 1 only from" in CLAUDE.md but not to Critical.
+- Why: Week 3 Tue loads assigned_operator_id, reference and source_company from GET /integrations/orders; reads cannot change System 1's data.
+- Not chosen: put the reads in action_client (that file is for approved writes); mark read_client critical (a read bug cannot change System 1).
+- Affects: CLAUDE.md, adapters/warehouse/read_client*.py, Week 3 Tue
+- Context: /docs-check 2026-11-29, docs/doc-updates/2026-11-29-week3-identity-map.md

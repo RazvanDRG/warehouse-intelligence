@@ -11,7 +11,7 @@ Database files: **/alembic/**, **/db/**, **/models/**
 Databases: local Postgres with pgvector and Redis in docker compose; no shared or production database reachable from here.
 Check command: .venv/Scripts/python.exe -m pytest -q -rs && .venv/Scripts/ruff.exe check . && .venv/Scripts/ruff.exe format --check . && .venv/Scripts/python.exe tools/boundary_check.py
 Merge: squash
-Calls System 1 only from: adapters/warehouse/action_client*.py, adapters/warehouse/simulator_client*.py, adapters/warehouse/identity_client*.py
+Calls System 1 only from: adapters/warehouse/action_client*.py, adapters/warehouse/simulator_client*.py, adapters/warehouse/identity_client*.py, adapters/warehouse/read_client*.py
 The simulator client talks only to a local System 1 (localhost:8000), never the deployed one.
 Always ask before: changing agent prompts in core/agent/; any System 1 payload, status or API assumption not in docs/architecture.md section 4; anything on Aiven: topics, ACLs, consumer groups other than WI's (shared with System 1).
 Never: write to System 1 except through ActionClient with an idempotency key, by the service account, or through the simulator client to a local System 1 (localhost:8000); write to the deployed System 1 from the simulator; use real LLM quota in tests or CI; add paid services; guess System 1 fields.
