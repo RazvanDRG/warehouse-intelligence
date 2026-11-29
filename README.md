@@ -34,7 +34,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (191 tests), Ruff (lint and format)
+- Pytest (196 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -58,7 +58,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - Dead letters: `core/deadletter.py` keeps a message that cannot be read (broken JSON, a wrong or missing field, an empty tombstone) in the `dead_letters` table with its topic, partition, offset, raw bytes and error. A handler that fails is tried 3 times (waits of 0.5 s and 1 s), then its message goes there too. The offset is committed only after the dead letter is saved, and each Kafka position is kept once. When WI's database cannot be reached, the reader stops instead, so an outage does not turn every event into a dead letter. An event that would fail the same way on every try (a broken payload, an unknown event type) goes there at once, without the 3 tries. Each try has a 30 s limit, and a try that runs out of time stops the reader like an outage
 - Projections: `adapters/warehouse/projections/` turns the 4 System 1 topics into 3 tables. `wms.order.audit` sets the order's status in `orders_projection` (stored as `NEW`, not `OrderStatus.NEW`); stock events set sku, name and stock per product in `stock_projection`; every event on an order adds one row to `order_events_log`. System 1 sends without a Kafka key, so events can arrive out of order: a current row changes only when the event is newer than the one that set it
 - The reader assembled: `adapters/warehouse/ingest.py` builds the Kafka reader with the dead-letter store, the duplicate check and the projections. Handlers get a writer that runs statements but cannot commit, so a write and its `processed_events` row are always saved together
-- Full replay: `adapters/warehouse/replay.py` deletes the rows of the 3 projection tables and `processed_events`, keeps `dead_letters`, then reads every topic again from the start and rebuilds the projections. Before deleting anything it refuses a consumer group that has already read, or `KAFKA_AUTO_OFFSET_RESET` other than `earliest`, since either would skip events. It also refuses when a topic no longer starts at offset 0 (Kafka has already dropped its oldest messages), unless it is called with `allow_partial=True` (D-033)
+- Full replay: `adapters/warehouse/replay.py` deletes the rows of the 3 projection tables and `processed_events`, keeps `dead_letters`, then reads every topic again from the start and rebuilds the projections. Before deleting anything it refuses a consumer group that has already read, or `KAFKA_AUTO_OFFSET_RESET` other than `earliest`, since either would skip events. It also refuses when a topic no longer starts at offset 0 (Kafka has already dropped its oldest messages), unless it is called with `allow_partial=True` (D-033), and always refuses when Kafka does not report one of the configured topics (D-037)
 
 ### Replays are safe
 Kafka delivers at least once, so the same event can arrive again: a commit lost during a rebalance, or a new `KAFKA_GROUP_ID`, which starts from the earliest kept message and delivers every one of them again. `processed_events` makes both harmless: a repeated event_id is skipped, nothing is written twice, and its offset is still committed so the reader moves on. Changing `KAFKA_GROUP_ID` is therefore safe, only slower while the old messages are skipped.
@@ -198,11 +198,12 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 191 tests, run in CI on every push
+- 196 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
+- Replay refusals without a broker: `latest` offset reset, a group that already read, a trimmed topic, and a configured topic Kafka does not report (none or only some found, with or without `allow_partial`), each before the database is touched
 - Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs; a lag read cut off by the timeout while connecting still closes its Kafka connections
 - The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails
-- Integration, on a real local Kafka broker and a real Postgres: events sent to the broker fill the 3 projections and their offsets are committed; the same events sent twice change nothing; a broken message is dead-lettered and the reader carries on; a full replay with a new consumer group rebuilds identical tables; a replay with a group that has already read is refused before anything is deleted
+- Integration, on a real local Kafka broker and a real Postgres: events sent to the broker fill the 3 projections and their offsets are committed; the same events sent twice change nothing; a broken message is dead-lettered and the reader carries on; a full replay with a new consumer group rebuilds identical tables; a replay with a group that has already read, or from a topic Kafka has already trimmed, is refused before anything is deleted
 - The same events in 3 orders (as sent, reversed, shuffled) give the same current rows
 - The migration is tested up, down and up again, and the duplicate check runs on a real Postgres: first delivery, a repeated event skipped, a failing handler saving nothing, a replay through a new consumer group handling each event once
 - The offset is committed only after the database transaction, checked with a fake engine that logs the order
@@ -234,7 +235,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - `/metrics` has only the lag and ingest up so far: no latency per endpoint, no alert on lag, no Grafana dashboard yet
 - Library versions and image tags are not pinned yet
 - The Kafka reader has run against a local broker in the tests, not against Aiven yet; `run_ingest` and `replay` assemble it, but no command or service starts them yet
-- A replay rebuilds only what Kafka still keeps. The check that should refuse it once a topic has dropped old messages finds no partitions on a real broker, so today it never refuses (fix planned next); with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
+- A replay rebuilds only what Kafka still keeps. It refuses once a topic has dropped old messages (tested on a real broker); with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
 - Nothing in the code stops a replay while the live reader is running; stop the reader first
 - Two events with the same `occurred_at` keep the one applied first (D-032); System 1 stamps events under a row lock, so this should not happen
 - `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet

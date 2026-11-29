@@ -1,9 +1,12 @@
 """T-006 AC-4, D-031: replay checks its settings, empties the projections and keeps dead_letters."""
 
 import asyncio
+import re
 
 import pytest
+from aiokafka import TopicPartition
 
+import adapters.warehouse.replay as replay_module
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.replay import REPLAY_TABLES, ReplayRefused, check_replay_settings, replay
 from core.db.tables import dead_letters, processed_events
@@ -87,6 +90,35 @@ def test_allow_partial_accepts_trimmed_topics():
 def test_allow_partial_still_refuses_a_group_that_already_read():
     with pytest.raises(ReplayRefused, match="already read"):
         asyncio.run(check_replay_settings(settings(), something_committed, trimmed, allow_partial=True))
+
+
+# T-008: a configured topic Kafka does not report (typo, no access, not created yet) refuses the replay
+
+
+def found_only(*topics):
+    async def partitions(_settings):
+        return [TopicPartition(topic, 0) for topic in topics]
+
+    return partitions
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+@pytest.mark.parametrize("found", [(), ("wms.order.audit", "wms.stock.reserved")])
+def test_replay_refuses_a_topic_kafka_does_not_report_before_deleting(monkeypatch, found, allow_partial):
+    monkeypatch.setattr(replay_module, "kafka_partitions", found_only(*found))
+    with pytest.raises(ReplayRefused, match=re.escape("wms.pick.completed")) as refused:
+        asyncio.run(
+            replay(
+                Untouchable(),
+                settings(),
+                consumer=FakeConsumer([]),
+                committed=nothing_committed,
+                allow_partial=allow_partial,
+            )
+        )
+    assert "wms.stock.released" in str(refused.value)
+    for topic in found:
+        assert topic not in str(refused.value)
 
 
 def test_replay_rebuilds_from_the_events_and_keeps_dead_letters():
