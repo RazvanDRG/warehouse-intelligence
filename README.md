@@ -1,4 +1,4 @@
-﻿# Warehouse Intelligence
+# Warehouse Intelligence
 
 An AI layer that attaches to the Warehouse Operations Service (System 1) and makes it easier to understand, operate and debug. Not a chatbot on top of data: every answer will have a full trace, and its quality will be measured automatically.
 
