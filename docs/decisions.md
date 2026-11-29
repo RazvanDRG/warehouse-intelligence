@@ -266,3 +266,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: cache in Redis (Redis stays limited to semantic cache, rate limiting and token budget); put the call in action_client (that file is for writes by the service account).
 - Affects: CLAUDE.md (Calls System 1, Critical), Word plan Week 3 Mon, later core/security/ and adapters/warehouse/
 - Context: plan update before Week 3
+
+## 2026-11-29 D-039: Token cache rules (builds on D-038)
+- Decision: a small TokenCache class holds the /auth/me answers, keyed by a hash of the token (never the token itself), TTL 60 s, at most 1000 entries with the oldest evicted first; refusals (401/403) and errors are never cached; if System 1 does not answer, access is refused (fail closed).
+- Why: one class means moving to Redis later is a change in one place; hashing keeps raw tokens out of memory dumps; not caching refusals means a fixed login works at once; failing closed means an outage never lets anyone in.
+- Not chosen: Redis now (revisit only if several API processes overload /auth/me, or if instant revocation is needed); fail open when System 1 is down (an outage would bypass roles).
+- Affects: Week 3 Mon, core/security/ (TokenCache, require_role), adapters/warehouse/identity_client*.py
+- Context: plan update before Week 3
