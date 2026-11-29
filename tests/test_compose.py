@@ -3,6 +3,7 @@ from pathlib import Path
 import yaml
 
 COMPOSE = Path(__file__).resolve().parent.parent / "infra" / "docker-compose.yml"
+PROMETHEUS = COMPOSE.parent / "prometheus" / "prometheus.yml"
 SYSTEM_1_HOST_PORTS = {"5432", "8000"}
 EXPECTED_HOST_PORTS = {
     "api": "8001",
@@ -43,6 +44,15 @@ def test_ports_bound_to_localhost_only():
     for name, service in services().items():
         for port in service.get("ports", []):
             assert str(port).startswith("127.0.0.1:"), f"{name} publishes {port} on every network interface"
+
+
+def test_prometheus_scrapes_the_api_metrics():
+    # T-007 AC-5: inside compose the api service listens on 8000; /metrics is the default path.
+    config = yaml.safe_load(PROMETHEUS.read_text(encoding="utf-8"))
+    jobs = {job["job_name"]: job for job in config["scrape_configs"]}
+    api = jobs["warehouse-intelligence"]
+    assert api.get("metrics_path", "/metrics") == "/metrics"
+    assert [t for c in api["static_configs"] for t in c["targets"]] == ["api:8000"]
 
 
 def test_no_port_clash_with_system_1():

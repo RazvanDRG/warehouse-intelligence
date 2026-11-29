@@ -1,4 +1,4 @@
-# Scrapes only itself for now; the API joins once GET /metrics exists (out of scope for T-001).
+# Scrapes itself and the WI API's GET /metrics (T-007); inside compose the api service listens on 8000.
 global:
   scrape_interval: 15s
 
@@ -6,3 +6,8 @@ scrape_configs:
   - job_name: prometheus
     static_configs:
       - targets: ["localhost:9090"]
+
+  - job_name: warehouse-intelligence
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]

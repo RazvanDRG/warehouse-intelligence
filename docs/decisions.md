@@ -231,3 +231,24 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: refuse with no switch (no way to rebuild on purpose); only a warning in the docs (data lost silently).
 - Affects: adapters/warehouse/replay.py
 - Context: T-006 review loop 1
+
+## 2026-11-29 D-034: prometheus-client serves /metrics
+- Decision: prometheus-client is a runtime dependency; GET /metrics renders its text format.
+- Why: the official Python client, small, with no dependencies of its own.
+- Not chosen: prometheus-fastapi-instrumentator - adds endpoint latency automatically, but one more dependency before it is needed.
+- Affects: pyproject.toml, core/metrics.py, api/
+- Context: T-007
+
+## 2026-11-29 D-035: Ingest status in /ops/ready is report only
+- Decision: /ops/ready shows ingest status (ok, lagging, down, not_configured) and the total lag, read from Kafka's saved group offsets; only Postgres and Redis decide 200 or 503.
+- Why: the API still serves the data it has when Kafka is down or behind; a 503 would take it out of traffic for no gain.
+- Not chosen: 503 when Kafka is down; 503 when lag is above the threshold.
+- Affects: api/routers/ops.py, core/health.py, adapters/warehouse/lag.py
+- Context: T-007
+
+## 2026-11-29 D-036: /metrics is public until deploy
+- Decision: GET /metrics is open for now, like /ops/ready, and reachable only on 127.0.0.1; both get protected before deploy.
+- Why: WI has no login yet; the architecture's admin-only rule comes with it.
+- Not chosen: a header check now - more work for a local-only service.
+- Affects: api/, README.md limits
+- Context: T-007
