@@ -6,6 +6,13 @@
     "^git (diff|rev-parse|branch --show-current)\\b",
     "^gh run (view|list)\\b",
     "^python -m pytest\\b",
-    "^\\.venv[\\\\/]Scripts[\\\\/]python(\\.exe)? -m pytest\\b"
-  ]
+    "^\\.venv[\\\\/]Scripts[\\\\/]python(\\.exe)? -m pytest\\b",
+    "^\\s*\\.venv[\\\\/]Scripts[\\\\/]python(\\.exe)?\\s+-m\\s+ruff\\b",
+    "^\\s*\\.venv[\\\\/]Scripts[\\\\/]ruff(\\.exe)?\\b",
+    "^\\s*\\.venv[\\\\/]Scripts[\\\\/]python(\\.exe)?\\s+tools[\\\\/]boundary_check\\.py\\b"
+  ],
+  "local_services": {
+    "compose_file": "infra/docker-compose.yml",
+    "services": ["postgres"]
+  }
 }
