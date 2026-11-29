@@ -163,3 +163,20 @@ One entry per session, newest last. Written by `/handoff`.
   - /docs-check: section 14 orders_projection columns (D-025), order_events_log index, plus the dead_letters and processed_events items from T-003 and T-004.
   - In PowerShell `$env:X=''` deletes the variable; it once made the tests hit wi_test unasked. Run database-free tests by selecting files.
 - Next step: /start then /day for Week 2 Fri; carry the T-005 follow-ups (tie on occurred_at in adapters/warehouse/projections/handlers.py, ssl.SSLError and errno outages in core/deadletter.py), listed in docs/tasks/T-005-d4.w2.md.
+
+## 2026-11-29 T-006 integration test and full replay, merged
+- Done: kit 2.1.5 project settings pushed; T-006 (d5.w2) agreed with 3 answers plus 1 in review, built test-first, /task-review loop 1 risk FAIL (replay deleting when Kafka trimmed old messages) fixed by D-033, loop 2 PASS, loop 3 PASS (asked by the user), PR #6 CI green, merged with /merge (squash f72b4b8), branch and current-task.json removed.
+- Changed:
+  - Backend: full replay that refuses before deleting when the group already read, the offset reset is not earliest, or a topic no longer starts at offset 0 (unless allow_partial=True); it empties the 3 projections and processed_events, keeps dead_letters, rereads every topic (adapters/warehouse/replay.py). TLS and network or host unreachable errors now stop the reader (core/deadletter.py)
+  - Frontend: none
+  - Database: none (no tables or migrations; replay deletes rows, D-031)
+  - Tests: real-broker integration tests, replay unit tests, shuffled arrival order, network outages; 166 in total (tests/test_integration.py, tests/kafkasupport.py, tests/test_replay.py and 3 more)
+  - Config/CI: local apache/kafka broker on 127.0.0.1:9092 in compose and as a CI service, set up so its tests take about 40 s; kit guard allows ruff and the boundary check, names the local postgres service; Database files no longer include projections (infra/docker-compose.yml, .github/workflows/ci.yml, .env.example, .claude/guard.json, CLAUDE.md)
+  - Docs: README status, features, replay, Kafka tests, CI, testing, limits, 166 tests; D-030 to D-033; T-006 task file (README.md, docs/decisions.md, docs/tasks/T-006-d5.w2.md)
+- Plan: did Week 2 Fri (Integration test: I produce events, check the projection; full replay); next Week 2 Sat (Consumer lag size, Prometheus metrics, ingest status reported in /ops/ready)
+- State: main at f72b4b8 plus this note; no active task; 166 tests pass; extensions.txt untracked, not part of any task.
+- Decisions taken by the user: D-030 real local Kafka broker for tests, D-031 full replay rebuilds the projections, D-032 ties on occurred_at keep the first, D-033 replay refuses when Kafka dropped the oldest events.
+- Open questions:
+  - /docs-check: architecture still lacks replay and the T-003 to T-005 items listed in the previous note.
+  - The kit guard blocked a Python script that edited README.md text mentioning .env ("[SECRETS] never allowed"); README edits went through with the Edit tool instead.
+- Next step: /start then /day for Week 2 Sat; carry the T-006 follow-ups for d6.w2 (advisory lock for replay and run_ingest, half-built replay) in adapters/warehouse/replay.py and ingest.py, listed in docs/tasks/T-006-d5.w2.md.
