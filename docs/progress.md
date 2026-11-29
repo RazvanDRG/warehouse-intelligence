@@ -180,3 +180,23 @@ One entry per session, newest last. Written by `/handoff`.
   - /docs-check: architecture still lacks replay and the T-003 to T-005 items listed in the previous note.
   - The kit guard blocked a Python script that edited README.md text mentioning .env ("[SECRETS] never allowed"); README edits went through with the Edit tool instead.
 - Next step: /start then /day for Week 2 Sat; carry the T-006 follow-ups for d6.w2 (advisory lock for replay and run_ingest, half-built replay) in adapters/warehouse/replay.py and ingest.py, listed in docs/tasks/T-006-d5.w2.md.
+
+## 2026-11-29 T-007 consumer lag, /metrics, ingest status, merged
+- Done: T-007 (d6.w2) agreed with 4 answers, built test-first, /task-review loop 1 PASS/PASS (risk MEDIUM client leak fixed at the user's request), loop 2 PASS/PASS, PR #7 CI green, merged with /merge (squash b5cb66b); local main reset to origin/main (its handoff commit was already in the PR), branch and current-task.json removed.
+- Changed:
+  - Backend: lag per partition read from Kafka without joining the group, clients always closed (adapters/warehouse/lag.py); ingest status report only (core/health.py); Prometheus text (core/metrics.py); `ingest` in /ops/ready, GET /metrics (api/routers/ops.py, api/main.py); INGEST_LAG_THRESHOLD default 1000 (core/config.py)
+  - Frontend: none
+  - Database: none
+  - Tests: lag rules, ingest status, /metrics parsed, scrape job, real-broker lag 3 then 0, clients closed on cancel; 191 in total (tests/test_lag.py, tests/test_ops.py, tests/test_metrics.py, tests/test_compose.py, tests/test_integration.py)
+  - Config/CI: prometheus-client dependency; Prometheus scrapes api:8000/metrics (pyproject.toml, infra/prometheus/prometheus.yml)
+  - Docs: README features, endpoints, testing, limits (replay check limit made honest), D-034 to D-036, T-007 task file (README.md, docs/decisions.md, docs/tasks/T-007-d6.w2.md)
+- Plan: did Week 2 Sat (Consumer lag size, Prometheus metrics, ingest status reported in /ops/ready); next Week 2 Sun (Document the event contract in the README; week 3 plan)
+- State: main at b5cb66b plus this note; no active task; 191 tests pass; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-034 prometheus-client serves /metrics, D-035 ingest status in /ops/ready is report only, D-036 /metrics is public until deploy.
+- Open questions:
+  - Bug found: adapters/warehouse/replay.py kafka_earliest_offsets uses consumer.topics() + partitions_for_topic(), which stays empty on a real broker, so the D-033 refusal never fires. User chose a separate /fix.
+  - The T-006 follow-ups for d6.w2 (advisory lock for replay and run_ingest, half-built replay) were not done in T-007; still in docs/tasks/T-006-d5.w2.md.
+  - 4 LOW T-007 follow-ups in docs/tasks/T-007-d6.w2.md (3 for the next task, 1 before deploy).
+  - Grafana lag dashboard (the day's optional platform item) not built.
+  - The guard blocked a PowerShell append to docs/decisions.md ("[SECRETS]"); the user allowed Edit/Write instead.
+- Next step: /fix the replay partition lookup in adapters/warehouse/replay.py (use describe_topics like lag.py kafka_partitions) with a real-broker test in tests/test_integration.py, then Week 2 Sun.

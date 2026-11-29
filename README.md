@@ -234,7 +234,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - `/metrics` has only the lag and ingest up so far: no latency per endpoint, no alert on lag, no Grafana dashboard yet
 - Library versions and image tags are not pinned yet
 - The Kafka reader has run against a local broker in the tests, not against Aiven yet; `run_ingest` and `replay` assemble it, but no command or service starts them yet
-- A replay rebuilds only what Kafka still keeps, so once a topic has dropped old messages a replay is refused; with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
+- A replay rebuilds only what Kafka still keeps. The check that should refuse it once a topic has dropped old messages finds no partitions on a real broker, so today it never refuses (fix planned next); with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
 - Nothing in the code stops a replay while the live reader is running; stop the reader first
 - Two events with the same `occurred_at` keep the one applied first (D-032); System 1 stamps events under a row lock, so this should not happen
 - `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
