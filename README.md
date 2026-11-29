@@ -34,11 +34,11 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (166 tests), Ruff (lint and format)
+- Pytest (187 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
-- Prometheus and Grafana in the local stack
+- Prometheus and Grafana in the local stack; Prometheus scrapes the API's `/metrics` (prometheus-client)
 
 **Planned:** LLM gateway, LangChain, hybrid search, MCP, PyTorch and Transformers for an embeddings model
 
@@ -48,7 +48,9 @@ System 1 events → Kafka → index and projections → question or incident →
 
 ### Built
 - `GET /ops/live`: answers 200 without touching any dependency
-- `GET /ops/ready`: checks Postgres and Redis at the same time, with a timeout; 200 when both answer, 503 naming the one that is down, and no error text that could expose hosts or passwords
+- `GET /ops/ready`: checks Postgres and Redis at the same time, with a timeout; 200 when both answer, 503 naming the one that is down, and no error text that could expose hosts or passwords. It also reports `ingest`: the reader's status and its total lag, for example `{"status": "ok", "lag": 12}`. The status is `ok`, `lagging` (more than `INGEST_LAG_THRESHOLD` unread events, default 1000), `down` (Kafka did not answer in time) or `not_configured` (no `KAFKA_GROUP_ID`). Ingest is reported only: it never turns 200 into 503, because the API still serves the data it has (D-035)
+- Consumer lag: `adapters/warehouse/lag.py` reads, for each partition of the 4 topics, the last offset Kafka holds and the offset the reader's group saved, without joining the group, so measuring never disturbs a running reader. A partition never read, or whose saved offset Kafka has already dropped, counts from where the reader would start
+- `GET /metrics`: Prometheus text with `wi_kafka_consumer_lag{topic,partition}` and `wi_ingest_up` (1 when the lag could be read)
 - Local stack on 127.0.0.1 only, so nothing is reachable from the network
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
@@ -86,6 +88,7 @@ A full replay goes further and rebuilds the projections from nothing. The integr
 - Dead letters keep the exact Kafka position and raw bytes, once per position; a failing handler gets 3 tries; a database outage stops the reader instead of filling the dead-letter table; the dead-letter store is passed to the event reader, so the generic `EventSource` interface did not change (D-018 to D-022)
 - Projections keep plain status names, let the newest event win on current rows, keep a history row for every event on an order, and leave out order columns no event carries (source company, reference, operator) until the REST reads add them; broken payloads and unknown event types are dead-lettered at once; a handler try is limited to 30 s and a timeout stops the reader (D-023 to D-029)
 - The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters, and refuses when Kafka has dropped old events unless asked to rebuild a part; two events with the same time keep the first applied (D-030 to D-033)
+- Consumer lag is read from Kafka's saved group offsets, not from inside the reader, so it works wherever the reader runs; `/ops/ready` reports it without failing on it; `/metrics` uses prometheus-client and stays public until deploy, like `/ops/ready` (D-034 to D-036)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -147,7 +150,8 @@ System 1 stays the owner of its data. WI reads it through events, a schema snaps
 cp .env.example .env          # then set POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD to any local values
 docker compose --env-file .env -f infra/docker-compose.yml up -d
 .venv/Scripts/python -m alembic upgrade head   # creates WI's tables in the local wi database
-curl localhost:8001/ops/ready # 200 when Postgres and Redis answer
+curl localhost:8001/ops/ready # 200 when Postgres and Redis answer, with the ingest status
+curl localhost:8001/metrics   # consumer lag for Prometheus (http://localhost:9090)
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
@@ -187,14 +191,16 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 | Method | Path | What it does | Who may call it |
 |---|---|---|---|
 | GET | `/ops/live` | The API process is up | Public |
-| GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503) | Public |
+| GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503), plus the ingest status and lag | Public |
+| GET | `/metrics` | Consumer lag per topic partition and ingest up, in Prometheus text | Public (until deploy, D-036) |
 
 ---
 
 ## 🧪 Testing Strategy
 
-- 166 tests, run in CI on every push
+- 187 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
+- Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs
 - The Kafka reader is tested with a fake consumer: valid and broken messages, commit only after the handler, no commit when the handler or parsing fails
 - Integration, on a real local Kafka broker and a real Postgres: events sent to the broker fill the 3 projections and their offsets are committed; the same events sent twice change nothing; a broken message is dead-lettered and the reader carries on; a full replay with a new consumer group rebuilds identical tables; a replay with a group that has already read is refused before anything is deleted
 - The same events in 3 orders (as sent, reversed, shuffled) give the same current rows
@@ -221,8 +227,11 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 ## ⚠️ Limits
 
 - No AI features yet: this is the week 1 skeleton
-- `/ops/live` and `/ops/ready` are public, with no auth, like System 1's health ping
-- The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup. `/metrics` is not built, so Prometheus scrapes only itself
+- `/ops/live`, `/ops/ready` and `/metrics` are public, with no auth, like System 1's health ping
+- The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup
+- Each `/ops/ready` and `/metrics` call opens new connections to Kafka to read the lag; within the 2 s readiness timeout for a local broker, slower over TLS to Aiven (then it shows `down`)
+- In compose the api container cannot reach the local broker (it advertises 127.0.0.1 only), so there ingest shows `down`; run the API on the host to see the lag
+- `/metrics` has only the lag and ingest up so far: no latency per endpoint, no alert on lag, no Grafana dashboard yet
 - Library versions and image tags are not pinned yet
 - The Kafka reader has run against a local broker in the tests, not against Aiven yet; `run_ingest` and `replay` assemble it, but no command or service starts them yet
 - A replay rebuilds only what Kafka still keeps, so once a topic has dropped old messages a replay is refused; with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
@@ -231,7 +240,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
 - Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept
-- Dead letters can only be read in the table: nothing replays them yet, and there is no alert or metric for them yet (planned for week 2 Sat)
+- Dead letters can only be read in the table: nothing replays them yet, and there is no alert or metric for them yet
 - A database outage is recognised by its error: connection, network and pool-timeout errors, a TLS error, a network or host that cannot be reached, a dropped connection, or a Postgres error code of class 08 (connection), 53 (too many connections, no resources) or 57 (shutdown, still starting). A timeout also counts as an outage, so a handler that hangs for a bad event stops the reader on every restart until it is fixed. Any other error counts as a bad event and goes to dead letters after 3 tries
 - `processed_events` grows by one row per event and is never cleaned up yet
 
@@ -248,7 +257,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Week 8: UMAP explorer and the Quality Lab simulator
 - Week 9: evaluation, observability and security
 - Week 10: deploy, demo
-- Also: pin versions and image tags, protect `/ops/ready` before deploy, pass the Postgres user and database names to the API explicitly
+- Also: pin versions and image tags, protect `/ops/ready` and `/metrics` before deploy, pass the Postgres user and database names to the API explicitly
 
 ---
 

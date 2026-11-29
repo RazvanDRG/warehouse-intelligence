@@ -16,6 +16,7 @@ dependencies = [
     "redis>=5.0",
     "pydantic-settings>=2.4",
     "aiokafka>=0.11",
+    "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]

@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     postgres_db: str = "wi"
     redis_url: str = "redis://localhost:6379/0"
     readiness_timeout_seconds: float = 2.0
+    # Above this many unread events in total, /ops/ready reports ingest as "lagging" (still ready, D-035).
+    ingest_lag_threshold: int = 1000
 
     def sqlalchemy_url(self) -> str:
         if self.database_url:

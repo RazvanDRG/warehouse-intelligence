@@ -9,6 +9,7 @@ import asyncio
 import pytest
 
 from adapters.warehouse.ingest import run_ingest
+from adapters.warehouse.lag import kafka_lag_probe
 from adapters.warehouse.replay import ReplayRefused, replay
 from tests.dbsupport import upgraded_and_emptied
 from tests.kafkasupport import TopicSet, broker_or_skip, check_test_broker, run_until_committed
@@ -190,3 +191,29 @@ def test_replay_refuses_a_group_that_already_read(broker, db_url):
     state = with_engine(db_url, work)
     # Refused before any delete: the projection is still there.
     assert state["orders"] == [(str(ORDER), "NEW", at(T1))]
+
+
+# T-007 AC-4: lag read from the real broker counts the unread events, and drops to 0 after ingest
+
+
+def test_lag_drops_to_zero_after_ingest(broker, db_url):
+    topics = TopicSet(broker)
+    messages = LIFE[:1] + LIFE[2:3] + LIFE[5:6]
+
+    async def work(engine):
+        try:
+            await topics.create()
+            sent = await topics.send(messages)
+            settings = topics.settings()
+            probe = kafka_lag_probe(settings)
+            before = await probe()
+            await run_until_committed(run_ingest(engine, settings=settings), topics, settings.group_id, sent)
+            return before, await probe()
+        finally:
+            await topics.delete()
+
+    before, after = with_engine(db_url, work)
+    audit_topic = topics.names["wms.order.audit"]
+    assert {(lag.topic, lag.partition): lag.lag for lag in before if lag.lag} == {(audit_topic, 0): 3}
+    assert len(before) == 4
+    assert sum(lag.lag for lag in after) == 0
