@@ -65,6 +65,32 @@ Kafka delivers at least once, so the same event can arrive again: a commit lost 
 
 A full replay goes further and rebuilds the projections from nothing. The integration test checks that the rebuilt tables are identical to the ones built the first time, and that the same events in another order give the same current rows. Stop the live reader before a replay: a reader still running would write into the tables while they are rebuilt.
 
+### Event contract
+What WI expects from System 1 on Kafka (architecture section 4). The topic names and these fields are a contract: changing them is a decision for both projects.
+
+Every message is a JSON envelope:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `event_id` | UUID | The id of System 1's outbox row; WI uses it to skip duplicates |
+| `event_type` | text | The topic name, for example `wms.order.audit` |
+| `occurred_at` | date and time | When it happened; a time without a timezone counts as UTC |
+| `order_id` | number or text | The order it is about |
+| `request_id` | text or null | The request in System 1 that caused it |
+| `payload` | object | Depends on the topic, below |
+
+| Topic | Payload | What WI does with it |
+| --- | --- | --- |
+| `wms.order.audit` | `action`, `from_status`, `to_status`, `actor_role` (the last three may be null) | Sets the order's status and adds a history row |
+| `wms.stock.reserved` | `products[{product_id, sku, name, stock_qty}]` | Sets sku, name and stock per product |
+| `wms.stock.released` | same as reserved | Same as reserved |
+| `wms.pick.completed` | `items[{product_id, qty}]` | Checks the items, adds a history row |
+
+- Unknown extra fields are ignored, so System 1 can add fields without breaking WI. A missing or wrongly typed field sends the message to `dead_letters`.
+- Statuses may come as `OrderStatus.NEW`; WI stores `NEW`.
+- `wms.pick.completed` is sent at PICKED, not SHIPPED. SHIPPED comes from `wms.order.audit` with `to_status = SHIPPED`.
+- Delivery is at least once and without a Kafka key, so duplicates and out-of-order events are normal (see above).
+
 ### Planned modules
 - **A. Warehouse Map:** live digital twins of zones, racks and orders
 - **B. Process Topology:** a graph of what each action in System 1 really does
