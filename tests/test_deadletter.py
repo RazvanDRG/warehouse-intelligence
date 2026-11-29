@@ -1,7 +1,9 @@
 """T-004: unreadable messages and handlers that keep failing go to dead_letters; a database outage stops."""
 
 import asyncio
+import errno
 import socket
+import ssl
 
 import pytest
 from alembic import command
@@ -288,6 +290,27 @@ def test_file_error_in_handler_is_not_an_outage():
 )
 def test_only_network_errors_are_outages(error, outage):
     assert is_outage(error) is outage
+
+
+# T-006 AC-6: a TLS failure or a network that cannot be reached is an outage, not a bad event
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ssl.SSLError("tls handshake failed"),
+        OSError(errno.ENETUNREACH, "network is unreachable"),
+        OSError(errno.EHOSTUNREACH, "no route to host"),
+        OSError(errno.ETIMEDOUT, "connection timed out"),
+    ],
+    ids=["ssl", "network-unreachable", "host-unreachable", "timed-out"],
+)
+def test_network_oserrors_are_outages(error):
+    assert is_outage(error) is True
+
+
+def test_other_oserrors_with_an_errno_are_not_outages():
+    assert is_outage(OSError(errno.ENOSPC, "no space left on device")) is False
 
 
 # T-005 AC-8, D-027: an error that will fail on every try is dead-lettered at once

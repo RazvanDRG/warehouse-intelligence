@@ -4,7 +4,14 @@ import yaml
 
 COMPOSE = Path(__file__).resolve().parent.parent / "infra" / "docker-compose.yml"
 SYSTEM_1_HOST_PORTS = {"5432", "8000"}
-EXPECTED_HOST_PORTS = {"api": "8001", "postgres": "5433", "redis": "6379", "prometheus": "9090", "grafana": "3000"}
+EXPECTED_HOST_PORTS = {
+    "api": "8001",
+    "postgres": "5433",
+    "redis": "6379",
+    "prometheus": "9090",
+    "grafana": "3000",
+    "kafka": "9092",
+}
 
 
 def services() -> dict:
@@ -25,6 +32,11 @@ def test_compose_has_all_services_on_expected_ports():
 
 def test_postgres_has_pgvector():
     assert "pgvector" in services()["postgres"]["image"]
+
+
+def test_kafka_is_the_free_apache_image():
+    # D-030: a single local broker, no paid service.
+    assert services()["kafka"]["image"].startswith("apache/kafka:")
 
 
 def test_ports_bound_to_localhost_only():

@@ -11,7 +11,9 @@ The source saves its read position only after the sink returns; if the sink fail
 """
 
 import asyncio
+import errno
 import socket
+import ssl
 from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
@@ -31,8 +33,9 @@ HANDLER_TIMEOUT: float = 30.0
 
 # Errors that mean the database cannot be reached: ConnectionError a refused or reset connection,
 # socket.gaierror a host name that does not resolve, TimeoutError a connection or a handler try that
-# ran out of time (D-029), PoolTimeoutError a pool with no free connection. Other OSErrors (a missing
-# file, a permission) come from the event, not the network, so they are retried and dead-lettered.
+# ran out of time (D-029), PoolTimeoutError a pool with no free connection, ssl.SSLError a TLS failure on
+# the way to the database. Other OSErrors (a missing file, a permission) come from the event, not the
+# network, so they are retried and dead-lettered; OUTAGE_ERRNOS lists the network ones.
 OUTAGE_ERRORS: tuple[type[BaseException], ...] = (
     OperationalError,
     InterfaceError,
@@ -40,6 +43,15 @@ OUTAGE_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
     socket.gaierror,
     TimeoutError,
+    ssl.SSLError,
+)
+
+# OSError codes that mean the network or the host cannot be reached. Windows sockets report their own
+# WSAE codes, so those count too where the platform has them.
+OUTAGE_ERRNOS: frozenset[int] = frozenset(
+    code
+    for name in ("ENETUNREACH", "EHOSTUNREACH", "ETIMEDOUT", "WSAENETUNREACH", "WSAEHOSTUNREACH", "WSAETIMEDOUT")
+    if (code := getattr(errno, name, None)) is not None
 )
 
 # Postgres error classes (the first two characters of SQLSTATE) that mean the server is unreachable or
@@ -96,6 +108,8 @@ def _sqlstate(error: DBAPIError) -> str:
 
 def is_outage(error: BaseException) -> bool:
     if isinstance(error, OUTAGE_ERRORS):
+        return True
+    if isinstance(error, OSError) and error.errno in OUTAGE_ERRNOS:
         return True
     if isinstance(error, DBAPIError):
         return error.connection_invalidated or _sqlstate(error)[:2] in OUTAGE_SQLSTATE_CLASSES
