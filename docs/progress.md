@@ -217,3 +217,21 @@ One entry per session, newest last. Written by `/handoff`.
   - T-008 LOW follow-ups (next task): empty KAFKA_TOPICS still lets replay delete; a leaderless partition gives a raw Kafka error instead of ReplayRefused (docs/tasks/T-008.md).
   - Still open from before: T-006 advisory lock and half-built replay, 4 T-007 LOW follow-ups, Grafana lag dashboard.
 - Next step: /day for Week 2 Sun: document the event contract in README.md (from docs/architecture.md section 4) and draft the week 3 plan.
+
+## 2026-11-29 Week 2 Sun: event contract in README, week 3 plan and architecture updated
+- Done: README event contract section; Word plan and architecture edited directly at the user's request (backups .backup*.docx next to them), after two /docs-check runs; plan and architecture now agree for week 3. All on main, pushed (e0498eb..5d6cf7c).
+- Changed:
+  - Backend: none
+  - Frontend: none
+  - Database: none (order_items_projection and the zone tables are planned for Week 3 Mon)
+  - Tests: none (196 pass, full check run once after the CLAUDE.md check command change)
+  - Config/CI: kit rules: identity_client and read_client may call System 1, identity_client and replay.py critical, Focus now points at the current task, check command adds -rs and both ruff checks, Aiven changes ask first, branches named by /task (CLAUDE.md); kafka listed as a local service (.claude/guard.json)
+  - Docs: event contract (README.md); week 3 Mon identity and order items, Tue loads operator and order items, Wed colors by stock health (Word plan, docs/plan.md); identity cache rules, service-account reads and their fields, /ops/ready admin, Prometheus scrape token, category mapping, low_stock_threshold, order_items_projection (Word architecture, docs/architecture.md); D-038 to D-040 (docs/decisions.md); docs/doc-updates/2026-11-29-*.md
+- Plan: did Week 2 Sun (Document the event contract in the README; week 3 plan); next Week 3 Mon (WI identity; model for zones, racks, bins, product_slots and order_items_projection)
+- State: main at 5d6cf7c plus this note; no active task; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-038 WI identity checks tokens with System 1, cached in memory; D-039 Token cache rules; D-040 Service-account reads live in read_client.
+- Open questions:
+  - README "protect /ops/ready and /metrics before deploy" limit goes once Week 3 Mon is done (only that part of the Also line).
+  - METRICS_TOKEN for Prometheus is planned but not yet in .env.example or infra/prometheus/prometheus.yml (Week 3 Mon).
+  - Still open: T-008 LOW follow-ups, T-006 advisory lock and half-built replay, 4 T-007 LOW follow-ups, Grafana lag dashboard.
+- Next step: /day for Week 3 Mon; it is a task (/task) with a database step (/db-change): identity in core/security/ and adapters/warehouse/identity_client.py, migration for the zone tables and order_items_projection.
