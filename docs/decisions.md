@@ -280,3 +280,38 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: put the reads in action_client (that file is for approved writes); mark read_client critical (a read bug cannot change System 1).
 - Affects: CLAUDE.md, adapters/warehouse/read_client*.py, Week 3 Tue
 - Context: /docs-check 2026-11-29, docs/doc-updates/2026-11-29-week3-identity-map.md
+
+## 2026-12-01 D-041: WI keeps only id and role from /auth/me
+- Decision: identity_client reads id and role from System 1's GET /auth/me (roles admin, operator, service) and drops email and names.
+- Why: WI holds no personal data (architecture section 14); the role is all the guards need, the id serves the operator filter later.
+- Not chosen: keep the email too - personal data with no use yet.
+- Affects: adapters/warehouse/identity_client.py, core/security/
+- Context: T-009, Week 3 Mon
+
+## 2026-12-01 D-042: httpx is a runtime dependency
+- Decision: httpx moves from the dev extras to the main dependencies.
+- Why: identity_client (and later read_client) call System 1 over HTTP; httpx is free, async and already used by the tests.
+- Not chosen: aiohttp or the standard library - more code, a second HTTP stack.
+- Affects: pyproject.toml, adapters/warehouse/*_client.py
+- Context: T-009, Week 3 Mon
+
+## 2026-12-01 D-043: One bin per product in the twin
+- Decision: product_slots is keyed by product_id, so each product sits in exactly one bin.
+- Why: System 1 has one stock number per product, so split bins would only repeat colors; routes stay simple.
+- Not chosen: several bins per product - more realistic, but nothing to fill them with.
+- Affects: product_slots (migration 0004), the seed script and map (Week 3)
+- Context: T-009, Week 3 Mon
+
+## 2026-12-01 D-044: Category mapping is a rules table in WI
+- Decision: a category_rules table maps a keyword found in a product's SKU or name to a zone category; unmatched products go to Ambient. The mapping is simulated and declared in the README.
+- Why: System 1 products have no category; a table can change without a deploy.
+- Not chosen: a fixed list in Python - every change needs a deploy.
+- Affects: category_rules (migration 0004), adapters/warehouse/twin/
+- Context: T-009, Week 3 Mon
+
+## 2026-12-01 D-045: Prometheus scrape token through a compose secret
+- Decision: /metrics also accepts Authorization: Bearer METRICS_TOKEN; docker compose hands the value from .env to Prometheus as a secret file, read with credentials_file in prometheus.yml. Unset means no scrape token is accepted.
+- Why: the token never lands in git, and Prometheus supports bearer credentials from a file.
+- Not chosen: token in the URL - it ends up in logs.
+- Affects: api/routers/ops.py, infra/docker-compose.yml, infra/prometheus/prometheus.yml, .env.example
+- Context: T-009, Week 3 Mon
