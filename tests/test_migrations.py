@@ -1,4 +1,4 @@
-"""The Alembic migrations go up, down and up again on the local test database (T-003, T-004, T-005 AC-1)."""
+"""The Alembic migrations go up, down and up again on the local test database (T-003, T-004, T-005 AC-1, T-009 AC-6)."""
 
 import asyncio
 
@@ -127,6 +127,106 @@ def indexes(url: str, table: str) -> list[list[str]]:
 
 
 PROJECTIONS = ("orders_projection", "order_events_log", "stock_projection")
+TWIN = ("zones", "racks", "bins", "product_slots", "order_items_projection", "category_rules")
+
+
+async def table_rules(url: str, table: str) -> dict:
+    """Primary key, foreign keys (column, target, on delete), unique and check constraints of a table."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+
+            def read(sync_conn):
+                inspector = inspect(sync_conn)
+                return {
+                    "pk": inspector.get_pk_constraint(table)["constrained_columns"],
+                    "fks": sorted(
+                        (fk["constrained_columns"][0], fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
+                        for fk in inspector.get_foreign_keys(table)
+                    ),
+                    "unique": sorted(u["column_names"] for u in inspector.get_unique_constraints(table)),
+                    "checks": sorted(c["name"] for c in inspector.get_check_constraints(table)),
+                }
+
+            return await conn.run_sync(read)
+    finally:
+        await engine.dispose()
+
+
+def rules(url: str, table: str) -> dict:
+    return asyncio.run(table_rules(url, table))
+
+
+def check_twin(url: str) -> None:
+    # T-009 AC-6: the digital twin layout, one bin per product (D-043), order items and category rules (D-044).
+    shape = {"x": Integer, "y": Integer, "w": Integer, "h": Integer}
+    check_columns(url, "zones", {"id": BigInteger, "name": Text, "category": Text, **shape}, nullable=[], key="id")
+    check_columns(url, "racks", {"id": BigInteger, "zone_id": BigInteger, "name": Text, **shape}, nullable=[], key="id")
+    check_columns(
+        url,
+        "bins",
+        {"id": BigInteger, "rack_id": BigInteger, "name": Text, **shape, "capacity": Integer},
+        nullable=[],
+        key="id",
+    )
+    check_columns(
+        url,
+        "product_slots",
+        {"product_id": BigInteger, "bin_id": BigInteger, "low_stock_threshold": Integer},
+        nullable=["low_stock_threshold"],
+        key="product_id",
+    )
+    check_columns(
+        url,
+        "category_rules",
+        {"id": BigInteger, "keyword": Text, "category": Text, "priority": Integer},
+        nullable=[],
+        key="id",
+    )
+    for table in ("zones", "racks", "bins", "category_rules"):
+        assert info(url, table)["columns"]["id"].get("identity") is not None, f"{table}.id must be generated"
+    assert info(url, "category_rules")["columns"]["priority"]["default"] is not None
+
+    columns = info(url, "order_items_projection")["columns"]
+    assert list(columns) == ["order_id", "product_id", "qty"]
+    assert isinstance(columns["order_id"]["type"], Text)
+    assert isinstance(columns["product_id"]["type"], BigInteger)
+    assert isinstance(columns["qty"]["type"], Integer)
+    assert all(not c["nullable"] for c in columns.values())
+
+    assert rules(url, "zones") == {"pk": ["id"], "fks": [], "unique": [["category"], ["name"]], "checks": []}
+    assert rules(url, "racks") == {
+        "pk": ["id"],
+        "fks": [("zone_id", "zones", "CASCADE")],
+        "unique": [["zone_id", "name"]],
+        "checks": [],
+    }
+    assert rules(url, "bins") == {
+        "pk": ["id"],
+        "fks": [("rack_id", "racks", "CASCADE")],
+        "unique": [["rack_id", "name"]],
+        "checks": ["ck_bins_capacity_positive"],
+    }
+    assert rules(url, "product_slots") == {
+        "pk": ["product_id"],
+        "fks": [("bin_id", "bins", "CASCADE")],
+        "unique": [],
+        "checks": ["ck_product_slots_threshold_not_negative"],
+    }
+    assert rules(url, "order_items_projection") == {
+        "pk": ["order_id", "product_id"],
+        "fks": [],
+        "unique": [],
+        "checks": ["ck_order_items_qty_positive"],
+    }
+    assert rules(url, "category_rules") == {
+        "pk": ["id"],
+        "fks": [],
+        "unique": [["keyword"]],
+        "checks": ["ck_category_rules_keyword_lowercase"],
+    }
+    # The map asks which orders need a product.
+    assert ["product_id"] in indexes(url, "order_items_projection")
 
 
 def test_upgrade_downgrade_upgrade():
@@ -136,10 +236,21 @@ def test_upgrade_downgrade_upgrade():
     command.upgrade(config, "head")
     check_projections(url)
     check_dead_letters(url)
+    check_twin(url)
+
+    # Down to 0003 removes only the twin tables (T-009 AC-6).
+    command.downgrade(config, "0003")
+    for table in TWIN:
+        assert info(url, table) == {}, f"downgrade 0003 left {table} behind"
+    check_projections(url)
+    check_dead_letters(url)
+
+    command.upgrade(config, "head")
+    check_twin(url)
 
     # One step down removes only the projection tables.
     command.downgrade(config, "0002")
-    for table in PROJECTIONS:
+    for table in PROJECTIONS + TWIN:
         assert info(url, table) == {}, f"downgrade 0002 left {table} behind"
     check_dead_letters(url)
     check_processed_events(url)
@@ -159,3 +270,4 @@ def test_upgrade_downgrade_upgrade():
     check_processed_events(url)
     check_dead_letters(url)
     check_projections(url)
+    check_twin(url)
