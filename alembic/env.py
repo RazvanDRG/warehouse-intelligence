@@ -8,6 +8,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import adapters.warehouse.projections.tables  # noqa: F401  (registers the projection tables on metadata)
+import adapters.warehouse.twin.tables  # noqa: F401  (registers the digital twin tables on metadata)
 from core.config import Settings
 from core.db.tables import metadata
 

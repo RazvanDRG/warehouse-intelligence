@@ -58,3 +58,14 @@ def test_prometheus_scrapes_the_api_metrics():
 def test_no_port_clash_with_system_1():
     for name, service in services().items():
         assert not host_ports(service) & SYSTEM_1_HOST_PORTS, f"{name} uses a System 1 port"
+
+
+def test_prometheus_sends_the_scrape_token_from_a_compose_secret():
+    # T-009 AC-5, D-045: the token comes from METRICS_TOKEN in .env, never from a file in git.
+    config = yaml.safe_load(PROMETHEUS.read_text(encoding="utf-8"))
+    api = {job["job_name"]: job for job in config["scrape_configs"]}["warehouse-intelligence"]
+    assert api["authorization"] == {"type": "Bearer", "credentials_file": "/run/secrets/metrics_token"}
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert compose["secrets"]["metrics_token"] == {"environment": "METRICS_TOKEN"}
+    assert "metrics_token" in compose["services"]["prometheus"]["secrets"]
+    assert "METRICS_TOKEN" in compose["services"]["api"]["environment"]

@@ -51,6 +51,9 @@ System 1 events → Kafka → index and projections → question or incident →
 - `GET /ops/ready`: checks Postgres and Redis at the same time, with a timeout; 200 when both answer, 503 naming the one that is down, and no error text that could expose hosts or passwords. It also reports `ingest`: the reader's status and its total lag, for example `{"status": "ok", "lag": 12}`. The status is `ok`, `lagging` (more than `INGEST_LAG_THRESHOLD` unread events, default 1000), `down` (Kafka did not answer in time) or `not_configured` (no `KAFKA_GROUP_ID`). Ingest is reported only: it never turns 200 into 503, because the API still serves the data it has (D-035)
 - Consumer lag: `adapters/warehouse/lag.py` reads, for each partition of the 4 topics, the last offset Kafka holds and the offset the reader's group saved, without joining the group, so measuring never disturbs a running reader. A partition never read, or whose saved offset Kafka has already dropped, counts from where the reader would start
 - `GET /metrics`: Prometheus text with `wi_kafka_consumer_lag{topic,partition}` and `wi_ingest_up` (1 when the lag could be read)
+- Identity: users log in to System 1, and WI checks their Bearer token with System 1's `GET /auth/me` (`adapters/warehouse/identity_client.py`), keeping only the user id and role (D-041). Answers stay in memory for 60 s, keyed by a hash of the token, at most 1000 (`core/security/token_cache.py`); refused tokens and errors are never kept. `require_role` (`core/security/auth.py`) answers 401 with no or a refused token, 403 for a wrong role, and 503 when System 1 cannot be asked, so an outage never lets anyone in (D-038, D-039)
+- `/ops/ready` is admin only; `/metrics` takes an admin or Prometheus with the scrape token (`METRICS_TOKEN`, compared in constant time; empty means admins only). In compose, Prometheus reads it from a secret file, so it is never in git (D-045)
+- Digital twin tables (migration 0004): `zones`, `racks`, `bins`, `product_slots` (one bin per product, D-043), `order_items_projection` and `category_rules`. `adapters/warehouse/twin/mapping.py` picks a product's zone category from a keyword in its SKU or name, highest priority then longest keyword first, and Ambient when nothing matches (D-044). The tables are empty until the seed script (Week 3)
 - Local stack on 127.0.0.1 only, so nothing is reachable from the network
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
@@ -114,7 +117,8 @@ Every message is a JSON envelope:
 - Dead letters keep the exact Kafka position and raw bytes, once per position; a failing handler gets 3 tries; a database outage stops the reader instead of filling the dead-letter table; the dead-letter store is passed to the event reader, so the generic `EventSource` interface did not change (D-018 to D-022)
 - Projections keep plain status names, let the newest event win on current rows, keep a history row for every event on an order, and leave out order columns no event carries (source company, reference, operator) until the REST reads add them; broken payloads and unknown event types are dead-lettered at once; a handler try is limited to 30 s and a timeout stops the reader (D-023 to D-029)
 - The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters, and refuses when Kafka has dropped old events unless asked to rebuild a part; two events with the same time keep the first applied (D-030 to D-033)
-- Consumer lag is read from Kafka's saved group offsets, not from inside the reader, so it works wherever the reader runs; `/ops/ready` reports it without failing on it; `/metrics` uses prometheus-client and stays public until deploy, like `/ops/ready` (D-034 to D-036)
+- Consumer lag is read from Kafka's saved group offsets, not from inside the reader, so it works wherever the reader runs; `/ops/ready` reports it without failing on it; `/metrics` uses prometheus-client (D-034 to D-036)
+- WI has no users of its own: it asks System 1 who a token belongs to, keeps the answer 60 s in memory, and refuses access when System 1 cannot answer (D-038, D-039)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -176,8 +180,9 @@ System 1 stays the owner of its data. WI reads it through events, a schema snaps
 cp .env.example .env          # then set POSTGRES_PASSWORD and GRAFANA_ADMIN_PASSWORD to any local values
 docker compose --env-file .env -f infra/docker-compose.yml up -d
 .venv/Scripts/python -m alembic upgrade head   # creates WI's tables in the local wi database
-curl localhost:8001/ops/ready # 200 when Postgres and Redis answer, with the ingest status
-curl localhost:8001/metrics   # consumer lag for Prometheus (http://localhost:9090)
+# /ops/ready and /metrics need an admin token from System 1 (log in there; System 1 runs on localhost:8000)
+curl -H "Authorization: Bearer <admin token>" localhost:8001/ops/ready # 200 when Postgres and Redis answer
+curl -H "Authorization: Bearer <METRICS_TOKEN>" localhost:8001/metrics # consumer lag, as Prometheus reads it (http://localhost:9090)
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
@@ -217,8 +222,8 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 | Method | Path | What it does | Who may call it |
 |---|---|---|---|
 | GET | `/ops/live` | The API process is up | Public |
-| GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503), plus the ingest status and lag | Public |
-| GET | `/metrics` | Consumer lag per topic partition and ingest up, in Prometheus text | Public (until deploy, D-036) |
+| GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503), plus the ingest status and lag | Admin (System 1 token) |
+| GET | `/metrics` | Consumer lag per topic partition and ingest up, in Prometheus text | Admin, or Prometheus with `METRICS_TOKEN` (D-045) |
 
 ---
 
@@ -236,6 +241,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Dead letters: broken JSON, wrong fields and tombstones are saved and the reader moves on; a handler retried once, or dead-lettered after 3 tries; a database outage or a failed dead-letter write stops the reader with nothing committed; on a real Postgres, one row per Kafka position and a failing event dead-lettered while the next one is saved; a broken payload dead-lettered without retries, a missing-file error not taken for an outage, a hanging handler stopped after its time limit, deeply nested JSON dead-lettered
 - Projections, on a real Postgres: audit, stock and pick events fill the 3 tables; an older event never overwrites a newer row; the same event twice writes once; broken payloads (10 cases) and unknown types write nothing; the assembled reader dead-letters a bad message and projects the next
 - The handler's writer has no commit, rollback or begin, and a skipped duplicate is logged with both Kafka positions
+- Identity with a fake System 1 (httpx mock transport): 401/403 refused, a timeout, connection error, other status or a body without id and role refused as unavailable; the cache (60 s, 1000 entries, hashed keys); `require_role` and the ops endpoints for no token, operator, admin, System 1 down and the scrape token
 - A test makes sure `core/` never imports `adapters/`
 - Tests read `docker-compose.yml` and check every port binds to 127.0.0.1 and avoids System 1's ports
 - The database URL is tested with passwords that contain `@`, `:` and `/`
@@ -254,8 +260,11 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 ## ⚠️ Limits
 
 - No AI features yet: this is the week 1 skeleton
-- `/ops/live`, `/ops/ready` and `/metrics` are public, with no auth, like System 1's health ping
-- The tables are `processed_events`, `dead_letters` and the 3 projections; migrations run by hand (`alembic upgrade head`), not at startup
+- `/ops/live` is public, like System 1's health ping
+- A token revoked in System 1 keeps working in WI for up to 60 s (the identity cache); each API process has its own cache
+- When System 1 is down, every protected call answers 503, except `/metrics` with the scrape token
+- The zones, racks, bins and the product to category mapping are simulated: System 1 has no locations and no product categories
+- The tables are `processed_events`, `dead_letters`, the 3 projections and the 6 digital twin tables; migrations run by hand (`alembic upgrade head`), not at startup
 - Each `/ops/ready` and `/metrics` call opens new connections to Kafka to read the lag; within the 2 s readiness timeout for a local broker, slower over TLS to Aiven (then it shows `down`)
 - In compose the api container cannot reach the local broker (it advertises 127.0.0.1 only), so there ingest shows `down`; run the API on the host to see the lag
 - `/metrics` has only the lag and ingest up so far: no latency per endpoint, no alert on lag, no Grafana dashboard yet
