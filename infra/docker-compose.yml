@@ -14,6 +14,12 @@ services:
       POSTGRES_PORT: "5432"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       REDIS_URL: redis://redis:6379/0
+      # System 1 runs on the host (localhost:8000) and checks user tokens at /auth/me (D-038).
+      IDENTITY_URL: ${IDENTITY_URL:-http://host.docker.internal:8000}
+      # The token Prometheus sends to /metrics (D-045); empty means only admins can read it.
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
@@ -79,6 +85,9 @@ services:
     image: prom/prometheus:v2.53.0
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    # The scrape token, taken from METRICS_TOKEN; it appears as /run/secrets/metrics_token.
+    secrets:
+      - metrics_token
     ports:
       - "127.0.0.1:9090:9090"
 
@@ -92,6 +101,10 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
+
+secrets:
+  metrics_token:
+    environment: METRICS_TOKEN
 
 volumes:
   pgdata:

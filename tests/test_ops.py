@@ -6,6 +6,7 @@ from api.main import create_app
 from api.routers.ops import get_ingest_probe, get_readiness_checks
 from core.config import Settings
 from core.health import PartitionLag
+from tests.identitysupport import ADMIN, OPERATOR, FakeIdentitySource, use_fake_identity
 
 
 async def ok() -> None:
@@ -20,11 +21,13 @@ async def no_lag():
     return [PartitionLag("t.audit", 0, 0)]
 
 
-def client_with(checks: dict, probe=no_lag, **settings) -> TestClient:
+def client_with(checks: dict, probe=no_lag, headers=ADMIN, identity=None, **settings) -> TestClient:
+    # Calls come from an admin unless a test says otherwise (T-009 AC-4).
     app = create_app(Settings(_env_file=None, **settings))
     app.dependency_overrides[get_readiness_checks] = lambda: checks
     app.dependency_overrides[get_ingest_probe] = lambda: probe
-    return TestClient(app)
+    use_fake_identity(app, identity)
+    return TestClient(app, headers=headers)
 
 
 INGEST_OK = {"status": "ok", "lag": 0}
@@ -128,3 +131,31 @@ def test_ingest_not_configured_without_a_group():
 
 def test_default_lag_threshold_is_1000():
     assert Settings(_env_file=None).ingest_lag_threshold == 1000
+
+
+# T-009 AC-4: /ops/ready is admin only; /ops/live stays open.
+
+
+def test_ready_without_a_token_is_401():
+    response = client_with({"postgres": ok, "redis": ok}, headers=None).get("/ops/ready")
+    assert response.status_code == 401
+    assert "checks" not in response.text
+
+
+def test_ready_for_an_operator_is_403():
+    response = client_with({"postgres": ok, "redis": ok}, headers=OPERATOR).get("/ops/ready")
+    assert response.status_code == 403
+
+
+def test_ready_when_system_1_cannot_check_the_token_is_503():
+    source = FakeIdentitySource(down=True)
+    response = client_with({"postgres": ok, "redis": ok}, identity=source).get("/ops/ready")
+    assert response.status_code == 503
+    assert "checks" not in response.text
+
+
+def test_live_needs_no_token():
+    source = FakeIdentitySource(down=True)
+    response = client_with({"postgres": down, "redis": down}, headers=None, identity=source).get("/ops/live")
+    assert response.status_code == 200
+    assert source.calls == []

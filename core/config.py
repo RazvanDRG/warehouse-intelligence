@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     readiness_timeout_seconds: float = 2.0
     # Above this many unread events in total, /ops/ready reports ingest as "lagging" (still ready, D-035).
     ingest_lag_threshold: int = 1000
+    # The identity provider that checks user tokens at GET /auth/me (D-038); fail closed after the timeout.
+    identity_url: str = "http://localhost:8000"
+    identity_timeout_seconds: float = 2.0
+    # Prometheus sends this as a Bearer token to GET /metrics (D-045); empty means only admins get in.
+    metrics_token: str = ""
 
     def sqlalchemy_url(self) -> str:
         if self.database_url:

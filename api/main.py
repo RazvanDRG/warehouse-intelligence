@@ -4,11 +4,13 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from adapters.warehouse.identity_client import IdentityClient
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import kafka_lag_probe
 from api.routers import ops
 from core.config import Settings
 from core.health import postgres_check, redis_check
+from core.security.token_cache import TokenCache
 
 
 @asynccontextmanager
@@ -19,7 +21,11 @@ async def lifespan(app: FastAPI):
     app.state.readiness_checks = {"postgres": postgres_check(engine), "redis": redis_check(redis)}
     # Kafka is reached only when /ops/ready or /metrics asks; no group set means ingest is not configured.
     app.state.ingest_probe = kafka_lag_probe(KafkaSettings())
+    settings = app.state.settings
+    identity = IdentityClient(settings.identity_url, settings.identity_timeout_seconds)
+    app.state.identity_source = identity
     yield
+    await identity.aclose()
     await redis.aclose()
     await engine.dispose()
 
@@ -27,6 +33,8 @@ async def lifespan(app: FastAPI):
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Warehouse Intelligence", lifespan=lifespan)
     app.state.settings = settings or Settings()
+    # One cache per API process (D-039).
+    app.state.token_cache = TokenCache()
     app.include_router(ops.router)
     app.include_router(ops.metrics_router)
     return app
