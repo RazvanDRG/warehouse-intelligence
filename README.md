@@ -5,7 +5,7 @@ An AI layer that attaches to the Warehouse Operations Service (System 1) and mak
 The flow it is built for:
 System 1 events → Kafka → index and projections → question or incident → answer with citations or a proposed action → human approval
 
-**Status:** week 2 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). The AI modules come next (see Future Improvements).
+**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon). The AI modules come next (see Future Improvements).
 
 ## 🌐 Live Demo
 
@@ -34,7 +34,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (196 tests), Ruff (lint and format)
+- Pytest (250 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -229,7 +229,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 196 tests, run in CI on every push
+- 250 tests, run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - Replay refusals without a broker: `latest` offset reset, a group that already read, a trimmed topic, and a configured topic Kafka does not report (none or only some found, with or without `allow_partial`), each before the database is touched
 - Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs; a lag read cut off by the timeout while connecting still closes its Kafka connections

@@ -235,3 +235,21 @@ One entry per session, newest last. Written by `/handoff`.
   - METRICS_TOKEN for Prometheus is planned but not yet in .env.example or infra/prometheus/prometheus.yml (Week 3 Mon).
   - Still open: T-008 LOW follow-ups, T-006 advisory lock and half-built replay, 4 T-007 LOW follow-ups, Grafana lag dashboard.
 - Next step: /day for Week 3 Mon; it is a task (/task) with a database step (/db-change): identity in core/security/ and adapters/warehouse/identity_client.py, migration for the zone tables and order_items_projection.
+
+## 2026-12-01 Week 3 Mon: WI identity and the digital twin tables (T-009, PR #9 merged)
+- Done: T-009 built, reviewed (evaluator and risk PASS, loop 1), CI green, squash-merged as 989b29f; branch deleted.
+- Changed:
+  - Backend: tokens checked with System 1 GET /auth/me (id and role only), cached 60 s by hash, fail closed; /ops/ready admin only, /metrics admin or METRICS_TOKEN; zone category mapping (core/security/, adapters/warehouse/identity_client.py, adapters/warehouse/twin/mapping.py, api/, core/config.py)
+  - Frontend: none
+  - Database: new empty tables zones, racks, bins, product_slots, order_items_projection, category_rules (alembic/versions/0004_twin.py)
+  - Tests: cache, identity client (mock), require_role, ops and metrics access, compose secret, migration 0004, mapping; 250 pass (tests/)
+  - Config/CI: httpx at runtime; Prometheus scrape token via compose secret; IDENTITY_URL and METRICS_TOKEN in .env.example (pyproject.toml, infra/, .env.example)
+  - Docs: README identity, ops access, twin, endpoints, limits, status and test count; task file done (README.md, docs/tasks/T-009-d1.w3.md)
+- Plan: did Week 3 Mon (WI identity; zones, racks, bins, product_slots, order_items_projection); next Week 3 Tue (fill orders_projection fields and order_items_projection from GET /integrations/orders, /map endpoints)
+- State: main at 989b29f plus this note; no active task; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-041 id and role only from /auth/me; D-042 httpx runtime dependency; D-043 one bin per product; D-044 category_rules table; D-045 scrape token through a compose secret.
+- Open questions:
+  - The guard blocks every .env* file, .env.example included: the user edits it by hand.
+  - T-009 follow-ups (docs/tasks/T-009-d1.w3.md): live System 1 test for identity_client (Week 3 Tue), RESTRICT on product_slots.bin_id (Week 3 Wed), README note that scraping needs METRICS_TOKEN, wrong scrape token gives 503 when System 1 is down.
+  - Still open: T-008 LOW follow-ups, T-006 advisory lock and half-built replay, T-007 LOW follow-ups, Grafana lag dashboard.
+- Next step: /day for Week 3 Tue: a task with System 1 reads in adapters/warehouse/read_client.py (service account) and the /map endpoints.
