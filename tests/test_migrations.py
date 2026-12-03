@@ -77,15 +77,25 @@ def check_columns(url: str, table: str, expected: dict, nullable: list[str], key
     assert [name for name, c in columns.items() if c["nullable"]] == nullable, f"{table} nullable columns"
 
 
-def check_projections(url: str) -> None:
-    # T-005 AC-1, D-025: orders_projection holds only what events carry.
-    check_columns(
-        url,
-        "orders_projection",
-        {"order_id": Text, "status": Text, "updated_at": DateTime},
-        nullable=[],
-        key="order_id",
-    )
+ORDER_COLUMNS = {"order_id": Text, "status": Text, "updated_at": DateTime}
+# T-010 AC-1: migration 0005 adds what the order sync reads from System 1 (D-046, D-048).
+ORDER_DETAIL_COLUMNS = {"source_company": Text, "reference": Text, "assigned_operator_id": BigInteger}
+
+
+def check_projections(url: str, order_details: bool = True) -> None:
+    # T-005 AC-1, D-025: up to 0004 orders_projection holds only what events carry; 0005 adds the order details.
+    if order_details:
+        check_columns(
+            url,
+            "orders_projection",
+            {**ORDER_COLUMNS, **ORDER_DETAIL_COLUMNS},
+            nullable=list(ORDER_DETAIL_COLUMNS),
+            key="order_id",
+        )
+        assert ["assigned_operator_id"] in indexes(url, "orders_projection")
+    else:
+        check_columns(url, "orders_projection", ORDER_COLUMNS, nullable=[], key="order_id")
+        assert indexes(url, "orders_projection") == []
     check_columns(
         url,
         "order_events_log",
@@ -229,6 +239,11 @@ def check_twin(url: str) -> None:
     assert ["product_id"] in indexes(url, "order_items_projection")
 
 
+def check_sync_state(url: str) -> None:
+    # T-010 AC-1, D-050: the last run of each sync.
+    check_columns(url, "sync_state", {"name": Text, "last_updated_at": DateTime}, nullable=[], key="name")
+
+
 def test_upgrade_downgrade_upgrade():
     url = database_url_or_skip()
     config = alembic_config(url)
@@ -237,12 +252,23 @@ def test_upgrade_downgrade_upgrade():
     check_projections(url)
     check_dead_letters(url)
     check_twin(url)
+    check_sync_state(url)
+
+    # Down to 0004 removes only the order details and sync_state (T-010 AC-1).
+    command.downgrade(config, "0004")
+    assert info(url, "sync_state") == {}, "downgrade 0004 left sync_state behind"
+    check_projections(url, order_details=False)
+    check_twin(url)
+
+    command.upgrade(config, "head")
+    check_projections(url)
+    check_sync_state(url)
 
     # Down to 0003 removes only the twin tables (T-009 AC-6).
     command.downgrade(config, "0003")
     for table in TWIN:
         assert info(url, table) == {}, f"downgrade 0003 left {table} behind"
-    check_projections(url)
+    check_projections(url, order_details=False)
     check_dead_letters(url)
 
     command.upgrade(config, "head")

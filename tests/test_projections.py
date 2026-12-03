@@ -181,7 +181,23 @@ def handle(url, *raws):
 
 async def tables(engine) -> dict:
     async with engine.connect() as conn:
-        orders = (await conn.execute(select(orders_projection).order_by(orders_projection.c.order_id))).all()
+        # The columns events write; the order sync fills the rest (T-010, D-046).
+        orders = (
+            await conn.execute(
+                select(
+                    orders_projection.c.order_id, orders_projection.c.status, orders_projection.c.updated_at
+                ).order_by(orders_projection.c.order_id)
+            )
+        ).all()
+        details = (
+            await conn.execute(
+                select(
+                    orders_projection.c.source_company,
+                    orders_projection.c.reference,
+                    orders_projection.c.assigned_operator_id,
+                )
+            )
+        ).all()
         history = (
             await conn.execute(
                 select(
@@ -201,6 +217,7 @@ async def tables(engine) -> dict:
         letters = (await conn.execute(select(dead_letters.c.offset, dead_letters.c.error))).all()
     return {
         "orders": [tuple(r) for r in orders],
+        "details": [tuple(r) for r in details],
         "history": [tuple(r) for r in history],
         "stock": [tuple(r) for r in products],
         "processed": sorted(processed),
@@ -218,6 +235,8 @@ def test_audit_events_set_status_and_history(db_url):
         audit(2, "OrderStatus.RESERVED", "OrderStatus.NEW", occurred_at=T2),
     )
     assert state["orders"] == [(str(ORDER), "RESERVED", at(T2))]
+    # Events carry no order details; the order sync fills them (T-010, D-025).
+    assert state["details"] == [(None, None, None)]
     assert state["history"] == [
         (event_id(1), str(ORDER), "CREATED", None, "NEW", None, None, at(T1)),
         (event_id(2), str(ORDER), "STATUS_CHANGE", "NEW", "RESERVED", "operator", "req-test-1", at(T2)),

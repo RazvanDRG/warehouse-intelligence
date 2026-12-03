@@ -8,6 +8,7 @@ from aiokafka import TopicPartition
 
 import adapters.warehouse.replay as replay_module
 from adapters.warehouse.kafka_config import KafkaSettings
+from adapters.warehouse.projections.tables import sync_state
 from adapters.warehouse.replay import REPLAY_TABLES, ReplayRefused, check_replay_settings, replay
 from core.db.tables import dead_letters, processed_events
 from core.deadletter import PostgresDeadLetterSink
@@ -51,6 +52,8 @@ def test_replay_deletes_projections_and_processed_events_but_not_dead_letters():
     assert processed_events in REPLAY_TABLES
     assert dead_letters not in REPLAY_TABLES
     assert set(ALL_TABLES) - set(REPLAY_TABLES) == {dead_letters}
+    # T-010 AC-9: the replay erases the synced order details, so the sync must forget its last run too.
+    assert sync_state in REPLAY_TABLES
 
 
 def test_replay_refuses_latest_offset_reset():
@@ -122,9 +125,15 @@ def test_replay_refuses_a_topic_kafka_does_not_report_before_deleting(monkeypatc
 
 
 def test_replay_rebuilds_from_the_events_and_keeps_dead_letters():
-    url = upgraded_and_emptied(ALL_TABLES)
-    # The current state: the order is PICKED, and one old message sits in dead_letters.
+    url = upgraded_and_emptied((*ALL_TABLES, sync_state))
+    # The current state: the order is PICKED, one old message sits in dead_letters, the order sync ran once.
     handle(url, audit(1, "OrderStatus.NEW", occurred_at=T1), audit(2, "OrderStatus.PICKED", occurred_at=T2))
+
+    async def synced(engine):
+        async with engine.begin() as conn:
+            await conn.execute(sync_state.insert().values(name="orders", last_updated_at=at(T2)))
+
+    with_engine(url, synced)
     consumer = FakeConsumer(
         [
             FakeMessage(b"garbage", topic="wms.order.audit", offset=0),
@@ -142,9 +151,14 @@ def test_replay_rebuilds_from_the_events_and_keeps_dead_letters():
             committed=nothing_committed,
             earliest=from_the_start,
         )
-        return await tables(engine)
+        state = await tables(engine)
+        async with engine.connect() as conn:
+            state["sync_state"] = (await conn.execute(sync_state.select())).all()
+        return state
 
     state = with_engine(url, work)
+    # T-010 AC-9: the next order sync re-reads every order.
+    assert state["sync_state"] == []
     # Rebuilt from the one valid event the feed holds; the PICKED row from before is gone.
     assert state["orders"] == [(str(ORDER), "NEW", at(T1))]
     assert state["processed"] == [event_id(1)]

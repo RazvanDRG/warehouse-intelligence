@@ -5,7 +5,7 @@ An AI layer that attaches to the Warehouse Operations Service (System 1) and mak
 The flow it is built for:
 System 1 events → Kafka → index and projections → question or incident → answer with citations or a proposed action → human approval
 
-**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon). The AI modules come next (see Future Improvements).
+**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon), then order details from System 1 and the map endpoints (Week 3 Tue). The AI modules come next (see Future Improvements).
 
 ## 🌐 Live Demo
 
@@ -34,7 +34,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (250 tests), Ruff (lint and format)
+- Pytest (311 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Observability**
@@ -54,6 +54,8 @@ System 1 events → Kafka → index and projections → question or incident →
 - Identity: users log in to System 1, and WI checks their Bearer token with System 1's `GET /auth/me` (`adapters/warehouse/identity_client.py`), keeping only the user id and role (D-041). Answers stay in memory for 60 s, keyed by a hash of the token, at most 1000 (`core/security/token_cache.py`); refused tokens and errors are never kept. `require_role` (`core/security/auth.py`) answers 401 with no or a refused token, 403 for a wrong role, and 503 when System 1 cannot be asked, so an outage never lets anyone in (D-038, D-039)
 - `/ops/ready` is admin only; `/metrics` takes an admin or Prometheus with the scrape token (`METRICS_TOKEN`, compared in constant time; empty means admins only). In compose, Prometheus reads it from a secret file, so it is never in git (D-045)
 - Digital twin tables (migration 0004): `zones`, `racks`, `bins`, `product_slots` (one bin per product, D-043), `order_items_projection` and `category_rules`. `adapters/warehouse/twin/mapping.py` picks a product's zone category from a keyword in its SKU or name, highest priority then longest keyword first, and Ambient when nothing matches (D-044). The tables are empty until the seed script (Week 3)
+- Order details from System 1 (migration 0005): `python -m adapters.warehouse.order_sync` logs in with WI's service account (`adapters/warehouse/read_client.py`, renewed 60 s before the token expires, once more after a 401, D-047), reads the orders changed since its last good run from `GET /integrations/orders` and each one from `GET /integrations/orders/{id}`, then writes `source_company`, `reference` and `assigned_operator_id` to `orders_projection` and the products to `order_items_projection`. The status changes only when System 1's answer is newer (D-048). The last run is kept in `sync_state` and moves only after a run with no errors, never past the time the run started; each run reads again from 5 minutes before it, so orders changed during a run are not lost. A full replay clears it, so the next run reads every order again (D-046, D-050, D-052). Answers that do not match the documented fields stop the run before anything is written
+- Map endpoints for admins and operators: `GET /map` (zones with their product and active order counts), `GET /map/zones/{id}` (racks, bins and the products in them with their stock), `GET /map/orders/{order_id}` (items and the zone of each) and `GET /map/route?operator_id=` (the zones of that operator's active orders). An operator sees only their own orders: another operator's order is 404, another operator's route 403 (D-049). Active means not shipped, cancelled or failed (D-051)
 - Local stack on 127.0.0.1 only, so nothing is reachable from the network
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
@@ -183,6 +185,9 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d
 # /ops/ready and /metrics need an admin token from System 1 (log in there; System 1 runs on localhost:8000)
 curl -H "Authorization: Bearer <admin token>" localhost:8001/ops/ready # 200 when Postgres and Redis answer
 curl -H "Authorization: Bearer <METRICS_TOKEN>" localhost:8001/metrics # consumer lag, as Prometheus reads it (http://localhost:9090)
+# with WI_SERVICE_EMAIL and WI_SERVICE_PASSWORD set in .env (a System 1 user with the service role)
+.venv/Scripts/python -m adapters.warehouse.order_sync   # copies order details and items from System 1
+curl -H "Authorization: Bearer <admin or operator token>" localhost:8001/map
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
@@ -224,12 +229,16 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 | GET | `/ops/live` | The API process is up | Public |
 | GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503), plus the ingest status and lag | Admin (System 1 token) |
 | GET | `/metrics` | Consumer lag per topic partition and ingest up, in Prometheus text | Admin, or Prometheus with `METRICS_TOKEN` (D-045) |
+| GET | `/map` | Zones with their shape, product count and active order count | Admin; operator (counts only their orders) |
+| GET | `/map/zones/{id}` | One zone with its racks, bins and the products in them with their stock; 404 if unknown | Admin, operator |
+| GET | `/map/orders/{order_id}` | One order with its items and the zone of each; 404 if unknown or not the operator's | Admin; operator (own orders) |
+| GET | `/map/route?operator_id=` | The zones of that operator's active orders, by zone id (`method: "unordered"`) | Admin; operator (own id, else 403) |
 
 ---
 
 ## 🧪 Testing Strategy
 
-- 250 tests, run in CI on every push
+- 311 tests, run in CI on every push (the live System 1 test skips there)
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - Replay refusals without a broker: `latest` offset reset, a group that already read, a trimmed topic, and a configured topic Kafka does not report (none or only some found, with or without `allow_partial`), each before the database is touched
 - Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs; a lag read cut off by the timeout while connecting still closes its Kafka connections
@@ -242,6 +251,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Projections, on a real Postgres: audit, stock and pick events fill the 3 tables; an older event never overwrites a newer row; the same event twice writes once; broken payloads (10 cases) and unknown types write nothing; the assembled reader dead-letters a bad message and projects the next
 - The handler's writer has no commit, rollback or begin, and a skipped duplicate is logged with both Kafka positions
 - Identity with a fake System 1 (httpx mock transport): 401/403 refused, a timeout, connection error, other status or a body without id and role refused as unavailable; the cache (60 s, 1000 entries, hashed keys); `require_role` and the ops endpoints for no token, operator, admin, System 1 down and the scrape token
+- System 1 order reads with a fake System 1: service login, renewal 60 s before exp (every 10 minutes when exp cannot be read), one new login after a 401, no secret in logs or errors, cursor pages, and broken answers refused; the order sync on a real Postgres: details and items written, a second run changes nothing, an older answer keeps the newer status, an error leaves the last-run mark unchanged, an order created during a run is read by the next one; the map endpoints for admin and operators (own orders only, 404 and 403); a live test against a local System 1, skipped when it is not running
 - A test makes sure `core/` never imports `adapters/`
 - Tests read `docker-compose.yml` and check every port binds to 127.0.0.1 and avoids System 1's ports
 - The database URL is tested with passwords that contain `@`, `:` and `/`
@@ -264,7 +274,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - A token revoked in System 1 keeps working in WI for up to 60 s (the identity cache); each API process has its own cache
 - When System 1 is down, every protected call answers 503, except `/metrics` with the scrape token
 - The zones, racks, bins and the product to category mapping are simulated: System 1 has no locations and no product categories
-- The tables are `processed_events`, `dead_letters`, the 3 projections and the 6 digital twin tables; migrations run by hand (`alembic upgrade head`), not at startup
+- The tables are `processed_events`, `dead_letters`, the 3 projections, the 6 digital twin tables and `sync_state`; migrations run by hand (`alembic upgrade head`), not at startup
 - Each `/ops/ready` and `/metrics` call opens new connections to Kafka to read the lag; within the 2 s readiness timeout for a local broker, slower over TLS to Aiven (then it shows `down`)
 - In compose the api container cannot reach the local broker (it advertises 127.0.0.1 only), so there ingest shows `down`; run the API on the host to see the lag
 - `/metrics` has only the lag and ingest up so far: no latency per endpoint, no alert on lag, no Grafana dashboard yet
@@ -273,7 +283,8 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - A replay rebuilds only what Kafka still keeps. It refuses once a topic has dropped old messages (tested on a real broker); with `allow_partial=True` it runs anyway and the older events are gone from the rebuilt tables
 - Nothing in the code stops a replay while the live reader is running; stop the reader first
 - Two events with the same `occurred_at` keep the one applied first (D-032); System 1 stamps events under a row lock, so this should not happen
-- `orders_projection` has no source company, reference or assigned operator yet: no event carries them (they come with the REST reads), so operators cannot be limited to their own orders from it yet
+- Source company, reference, assigned operator and order items come only from the order sync, which runs by hand: until it runs, new orders have none and do not show on an operator's map
+- The map route is a list of zones by id, not an ordered walk yet; the zone, rack and bin tables stay empty until the seed script
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
 - Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept
 - Dead letters can only be read in the table: nothing replays them yet, and there is no alert or metric for them yet
