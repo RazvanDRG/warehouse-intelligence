@@ -253,3 +253,21 @@ One entry per session, newest last. Written by `/handoff`.
   - T-009 follow-ups (docs/tasks/T-009-d1.w3.md): live System 1 test for identity_client (Week 3 Tue), RESTRICT on product_slots.bin_id (Week 3 Wed), README note that scraping needs METRICS_TOKEN, wrong scrape token gives 503 when System 1 is down.
   - Still open: T-008 LOW follow-ups, T-006 advisory lock and half-built replay, T-007 LOW follow-ups, Grafana lag dashboard.
 - Next step: /day for Week 3 Tue: a task with System 1 reads in adapters/warehouse/read_client.py (service account) and the /map endpoints.
+
+## 2026-12-04 Week 3 Tue: order details from System 1 and the map endpoints (T-010, PR #10 merged)
+- Done: T-010 built; review loop 1 risk FAIL (sync mark could skip orders changed mid-run), fixed (D-052); loop 2 evaluator and risk PASS; CI green; squash-merged as bad6ca1; branch deleted.
+- Changed:
+  - Backend: service-account read client for System 1 orders; order sync command (`python -m adapters.warehouse.order_sync`), newest status wins, mark capped at the run's start with a 5 minute re-read; /map, /map/zones/{id}, /map/orders/{id}, /map/route with operator scope; full replay clears sync_state (adapters/warehouse/read_client.py, order_sync.py, twin/map_queries.py, api/routers/map.py, api/main.py, adapters/warehouse/replay.py)
+  - Frontend: none
+  - Database: orders_projection gets source_company, reference, assigned_operator_id and an operator index; new table sync_state; applied to local wi, sync wrote 144 orders and 151 item rows (alembic/versions/0005_order_details.py)
+  - Tests: read client, order sync, /map, live local System 1; 311 pass, 0 skipped (tests/)
+  - Config/CI: WI_SERVICE_* names in .env.example, in draft PR #11 (committed after PR #10 had merged)
+  - Docs: README sync, /map, limits, 311 tests; D-046 to D-052; task file done (README.md, docs/decisions.md, docs/tasks/T-010-d2.w3.md)
+- Plan: did Week 3 Tue (order details from GET /integrations/orders, /map endpoints); next Week 3 Wed (d3.w3, seed script for the twin)
+- State: main at bad6ca1 plus this note; no active task; PR #11 (.env.example) open as draft; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-046 sync as a command run by hand; D-047 service token by login; D-048 newest status wins; D-049 operator sees own orders only; D-050 sync_state table; D-051 active orders; D-052 sync mark never passes the run's start.
+- Open questions:
+  - PR #11 (.env.example) waits for the user's merge.
+  - T-010 follow-ups (docs/tasks/T-010-d2.w3.md): 3 README limit lines for Week 3 Wed (overlap window, System 1 UTC times, run the sync after a replay); 4 for the next task (sync_state delete by name, token renew floor, distinct() SAWarning, index without CONCURRENTLY).
+  - Still open: T-009 RESTRICT on product_slots.bin_id (Week 3 Wed), T-008 LOW follow-ups, T-006 advisory lock, T-007 LOW follow-ups, Grafana lag dashboard.
+- Next step: /day for Week 3 Wed: seed script for zones, racks, bins and product_slots, plus the T-009 and T-010 follow-ups for that day.
