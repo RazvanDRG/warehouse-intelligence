@@ -315,3 +315,38 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: token in the URL - it ends up in logs.
 - Affects: api/routers/ops.py, infra/docker-compose.yml, infra/prometheus/prometheus.yml, .env.example
 - Context: T-009, Week 3 Mon
+
+## 2026-12-03 D-046: Order sync runs as a command, incremental
+- Decision: `python -m adapters.warehouse.order_sync` reads orders changed since its last good run from GET /integrations/orders and each order's detail; run by hand for now.
+- Why: simple to test and reason about; a live trigger can be added later without changing the sync itself.
+- Not chosen: a background loop (timer and failure handling today); a read on every Kafka event (ties reads to the event pipeline and its retries).
+- Affects: adapters/warehouse/order_sync.py, adapters/warehouse/read_client.py
+- Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-047: Service token by login, renewed early
+- Decision: WI logs in to System 1 at POST /auth/login with the service account's email and login secret from the local settings, renews the access token 60 s before it expires and logs in again once on a 401. Nothing secret is ever logged.
+- Why: the architecture asks for a dedicated service account with the token renewed before it expires.
+- Not chosen: a fixed token in the settings - it expires and must be replaced by hand.
+- Affects: adapters/warehouse/read_client.py, later the ActionClient
+- Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-048: Order sync sets status only when newer
+- Decision: the sync always writes source_company, reference and assigned_operator_id, inserts missing orders, and sets status only when System 1's updated_at is newer than WI's (same rule as events, D-024).
+- Why: events and the sync both write orders_projection; one rule keeps an older answer from undoing a newer one.
+- Not chosen: never touching status - orders with no event yet would stay off the map.
+- Affects: adapters/warehouse/order_sync.py, orders_projection
+- Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-049: Operators see only their own orders on the map
+- Decision: for an operator, zone counts include only orders assigned to them; another operator's order answers 404 and another operator's route 403. Admins see everything.
+- Why: the architecture rule "an operator only sees their own orders", and 404 does not reveal that an order exists.
+- Not chosen: all zone counts with own-only details - shows a little about others' work.
+- Affects: api/routers/map.py
+- Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-050: sync_state table for the last sync run
+- Decision: migration 0005 adds sync_state(name, last_updated_at), one row per sync; it moves forward only after a run with no errors.
+- Why: survives restarts and containers, so each run reads only newer changes.
+- Not chosen: no memory with a --since flag - a full read gets slower as orders grow.
+- Affects: sync_state (migration 0005), adapters/warehouse/order_sync.py
+- Context: T-010, Week 3 Tue
