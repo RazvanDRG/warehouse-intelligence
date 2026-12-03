@@ -1,11 +1,11 @@
 """T-010 AC-4: the order sync fills order details and items from System 1's reads (D-046, D-048, D-050)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
 
-from adapters.warehouse.order_sync import SYNC_NAME, sync_orders
+from adapters.warehouse.order_sync import OVERLAP, SYNC_NAME, sync_orders
 from adapters.warehouse.projections.tables import orders_projection, sync_state
 from adapters.warehouse.read_client import OrderDetail, OrderItem, OrderSummary, ReadUnavailable
 from adapters.warehouse.twin.tables import order_items_projection
@@ -16,6 +16,8 @@ TABLES = (orders_projection, order_items_projection, sync_state)
 T1 = datetime(2026, 12, 3, 10, tzinfo=UTC)
 T2 = datetime(2026, 12, 3, 11, tzinfo=UTC)
 T3 = datetime(2026, 12, 3, 12, tzinfo=UTC)
+# The run's start time; later than every order time unless a test says otherwise.
+LATER = datetime(2026, 12, 3, 13, tzinfo=UTC)
 
 
 def order(order_id="1", status="NEW", updated_at=T2, operator=2, items=((10, 3),), **kw) -> OrderDetail:
@@ -78,11 +80,11 @@ async def state(engine) -> dict:
     }
 
 
-def sync(url, reader, before=None):
+def sync(url, reader, before=None, now=LATER):
     async def work(engine):
         if before:
             await before(engine)
-        result = await sync_orders(engine, reader)
+        result = await sync_orders(engine, reader, now=lambda: now)
         return result, await state(engine)
 
     return run_with_engine(url, work)
@@ -106,7 +108,8 @@ def test_running_twice_gives_the_same_rows_and_reads_only_newer_changes(db_url):
     _, first = sync(db_url, reader)
     _, second = sync(db_url, reader)
     assert first == second
-    assert reader.since == [None, T2]
+    # The second run reads again from a little before the mark, in case System 1's clock runs behind (D-052).
+    assert reader.since == [None, T2 - OVERLAP]
 
 
 def test_the_items_of_an_order_are_replaced(db_url):
@@ -167,8 +170,34 @@ def test_an_error_stops_the_run_and_the_mark_does_not_move(db_url, reader):
     async def work(engine):
         await earlier_run(engine)
         with pytest.raises(ReadUnavailable):
-            await sync_orders(engine, reader)
+            await sync_orders(engine, reader, now=lambda: LATER)
         return await state(engine)
 
     s = run_with_engine(db_url, work)
     assert s["sync_state"] == [(SYNC_NAME, T1)]
+
+
+def test_the_mark_never_passes_the_time_the_run_started(db_url):
+    _, s = sync(db_url, FakeReader([order("1", updated_at=T3)]), now=T2)
+    assert s["sync_state"] == [(SYNC_NAME, T2)]
+
+
+def test_an_order_created_while_a_run_reads_is_read_by_the_next_run(db_url):
+    """The run starts at T2 and lists order 1. Before its detail is read, order 1 changes at T3 and order 2 appears
+    at T2 + 1 minute. The mark must stay at or before T2, so the next run still sees order 2 (D-052)."""
+
+    class ChangingWhileRead(FakeReader):
+        async def get_order(self, order_id):
+            if order_id == "1" and len(self.orders) == 1:
+                self.orders = [
+                    order("1", status="PICKING", updated_at=T3),
+                    order("2", updated_at=T2 + timedelta(minutes=1)),
+                ]
+            return await super().get_order(order_id)
+
+    reader = ChangingWhileRead([order("1", updated_at=T1)])
+    _, first = sync(db_url, reader, now=T2)
+    assert [o[0] for o in first["orders"]] == ["1"]
+    _, second = sync(db_url, reader, now=LATER)
+    assert [o[0] for o in second["orders"]] == ["1", "2"]
+    assert second["sync_state"] == [(SYNC_NAME, T3)]

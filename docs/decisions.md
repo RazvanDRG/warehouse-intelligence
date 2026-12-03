@@ -357,3 +357,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: only RESERVED and PICKING - hides new orders that will soon need picking.
 - Affects: adapters/warehouse/twin/map_queries.py, api/routers/map.py
 - Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-052: The order sync mark never passes the run's start (replaces part of D-050)
+- Decision: after a run with no errors, the mark moves to the newest order time read, but never past the time the run started; each run reads from 5 minutes before the mark.
+- Why: an order created or changed while a run reads could fall behind a mark taken from later orders and never be read again (T-010 risk review).
+- Not chosen: the newest time read as the mark (D-050) - loses those orders; the newest time from the list pages - same gap for orders changed between pages.
+- Affects: adapters/warehouse/order_sync.py
+- Context: T-010, Week 3 Tue, review loop 1
