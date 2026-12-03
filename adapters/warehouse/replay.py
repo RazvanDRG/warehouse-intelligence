@@ -20,12 +20,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from adapters.warehouse.ingest import run_ingest
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import kafka_partitions
-from adapters.warehouse.projections.tables import order_events_log, orders_projection, stock_projection
+from adapters.warehouse.projections.tables import order_events_log, orders_projection, stock_projection, sync_state
 from core.db.tables import processed_events
 from core.deadletter import Sleep
 
-# The rows a replay deletes and rebuilds. processed_events goes too, or every event would be skipped.
-REPLAY_TABLES = (order_events_log, orders_projection, stock_projection, processed_events)
+# The rows a replay deletes and rebuilds. processed_events goes too, or every event would be skipped. sync_state
+# goes because emptying orders_projection erases the synced order details: the next order sync re-reads them all.
+REPLAY_TABLES = (order_events_log, orders_projection, stock_projection, processed_events, sync_state)
 
 # Consumer-only settings the admin client does not take.
 _CONSUMER_ONLY = ("group_id", "enable_auto_commit", "auto_offset_reset")

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from adapters.warehouse.identity_client import IdentityClient
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import kafka_lag_probe
+from api.routers import map as map_routes
 from api.routers import ops
 from core.config import Settings
 from core.health import postgres_check, redis_check
@@ -18,6 +19,7 @@ async def lifespan(app: FastAPI):
     # Both clients connect lazily, so startup never fails because a dependency is down; /ops/ready reports it.
     engine = create_async_engine(app.state.settings.sqlalchemy_url(), pool_pre_ping=True)
     redis = Redis.from_url(app.state.settings.redis_url)
+    app.state.engine = engine
     app.state.readiness_checks = {"postgres": postgres_check(engine), "redis": redis_check(redis)}
     # Kafka is reached only when /ops/ready or /metrics asks; no group set means ingest is not configured.
     app.state.ingest_probe = kafka_lag_probe(KafkaSettings())
@@ -37,6 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.token_cache = TokenCache()
     app.include_router(ops.router)
     app.include_router(ops.metrics_router)
+    app.include_router(map_routes.router)
     return app
 
 

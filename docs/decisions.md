@@ -350,3 +350,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: no memory with a --since flag - a full read gets slower as orders grow.
 - Affects: sync_state (migration 0005), adapters/warehouse/order_sync.py
 - Context: T-010, Week 3 Tue
+
+## 2026-12-03 D-051: Active orders on the map
+- Decision: an order is active unless it is SHIPPED, CANCELLED or FAILED_RESERVATION; zone order counts and the operator route use active orders only.
+- Why: the map should show work still in progress.
+- Not chosen: only RESERVED and PICKING - hides new orders that will soon need picking.
+- Affects: adapters/warehouse/twin/map_queries.py, api/routers/map.py
+- Context: T-010, Week 3 Tue

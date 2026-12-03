@@ -1,0 +1,217 @@
+"""Reads for the warehouse map: zones, one zone's racks and bins, one order's zones, an operator's zones (T-010).
+
+A product's zone follows from its slot: product_slots -> bins -> racks -> zones (D-043). operator_id limits orders
+to those assigned to that operator; None means every order (admin, D-049). Only active orders are counted (D-051).
+"""
+
+from dataclasses import dataclass, field
+
+from sqlalchemy import distinct, func, select
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from adapters.warehouse.projections.tables import orders_projection, stock_projection
+from adapters.warehouse.twin.tables import bins, order_items_projection, product_slots, racks, zones
+
+# Everything else is still in progress (D-051).
+FINISHED_STATUSES = ("SHIPPED", "CANCELLED", "FAILED_RESERVATION")
+
+SHAPE = ("x", "y", "w", "h")
+
+
+@dataclass(frozen=True)
+class ZoneSummary:
+    id: int
+    name: str
+    category: str
+    x: int
+    y: int
+    w: int
+    h: int
+    product_count: int
+    active_order_count: int
+
+
+@dataclass(frozen=True)
+class SlotProduct:
+    product_id: int
+    sku: str | None
+    name: str | None
+    stock_qty: int | None
+
+
+@dataclass
+class BinView:
+    id: int
+    name: str
+    x: int
+    y: int
+    w: int
+    h: int
+    capacity: int
+    products: list[SlotProduct] = field(default_factory=list)
+
+
+@dataclass
+class RackView:
+    id: int
+    name: str
+    x: int
+    y: int
+    w: int
+    h: int
+    bins: list[BinView] = field(default_factory=list)
+
+
+@dataclass
+class ZoneView:
+    id: int
+    name: str
+    category: str
+    x: int
+    y: int
+    w: int
+    h: int
+    racks: list[RackView] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class OrderLine:
+    product_id: int
+    qty: int
+    zone_id: int | None
+
+
+@dataclass(frozen=True)
+class OrderView:
+    order_id: str
+    status: str
+    reference: str | None
+    source_company: str | None
+    assigned_operator_id: int | None
+    items: list[OrderLine]
+    zone_ids: list[int]
+
+
+def _product_zone():
+    """product_id -> zone_id, for every product that has a slot."""
+    return (
+        select(product_slots.c.product_id, racks.c.zone_id)
+        .join(bins, bins.c.id == product_slots.c.bin_id)
+        .join(racks, racks.c.id == bins.c.rack_id)
+        .subquery("product_zone")
+    )
+
+
+def _visible(query, operator_id: int | None):
+    if operator_id is None:
+        return query
+    return query.where(orders_projection.c.assigned_operator_id == operator_id)
+
+
+def _active(query):
+    return query.where(orders_projection.c.status.not_in(FINISHED_STATUSES))
+
+
+async def zone_summaries(conn: AsyncConnection, operator_id: int | None) -> list[ZoneSummary]:
+    product_zone = _product_zone()
+    products = (
+        select(product_zone.c.zone_id, func.count().label("n")).group_by(product_zone.c.zone_id).subquery("products")
+    )
+    orders = (
+        select(product_zone.c.zone_id, func.count(distinct(order_items_projection.c.order_id)).label("n"))
+        .join(order_items_projection, order_items_projection.c.product_id == product_zone.c.product_id)
+        .join(orders_projection, orders_projection.c.order_id == order_items_projection.c.order_id)
+    )
+    orders = _visible(_active(orders), operator_id).group_by(product_zone.c.zone_id).subquery("orders")
+    query = (
+        select(
+            zones,
+            func.coalesce(products.c.n, 0).label("product_count"),
+            func.coalesce(orders.c.n, 0).label("active_order_count"),
+        )
+        .outerjoin(products, products.c.zone_id == zones.c.id)
+        .outerjoin(orders, orders.c.zone_id == zones.c.id)
+        .order_by(zones.c.id)
+    )
+    rows = (await conn.execute(query)).mappings().all()
+    return [ZoneSummary(**row) for row in rows]
+
+
+async def zone_detail(conn: AsyncConnection, zone_id: int) -> ZoneView | None:
+    zone = (await conn.execute(select(zones).where(zones.c.id == zone_id))).mappings().first()
+    if zone is None:
+        return None
+    view = ZoneView(**zone)
+    rack_rows = (await conn.execute(select(racks).where(racks.c.zone_id == zone_id).order_by(racks.c.id))).mappings()
+    by_rack = {}
+    for row in rack_rows:
+        rack = RackView(id=row["id"], name=row["name"], **{k: row[k] for k in SHAPE})
+        by_rack[rack.id] = rack
+        view.racks.append(rack)
+    if not by_rack:
+        return view
+    bin_query = select(bins).where(bins.c.rack_id.in_(by_rack)).order_by(bins.c.id)
+    by_bin = {}
+    for row in (await conn.execute(bin_query)).mappings():
+        item = BinView(id=row["id"], name=row["name"], capacity=row["capacity"], **{k: row[k] for k in SHAPE})
+        by_bin[item.id] = item
+        by_rack[row["rack_id"]].bins.append(item)
+    if not by_bin:
+        return view
+    # A slot can exist before the first stock event for its product, so the stock columns may be empty.
+    product_query = (
+        select(
+            product_slots.c.bin_id,
+            product_slots.c.product_id,
+            stock_projection.c.sku,
+            stock_projection.c.name,
+            stock_projection.c.stock_qty,
+        )
+        .outerjoin(stock_projection, stock_projection.c.product_id == product_slots.c.product_id)
+        .where(product_slots.c.bin_id.in_(by_bin))
+        .order_by(product_slots.c.product_id)
+    )
+    for row in (await conn.execute(product_query)).mappings():
+        by_bin[row["bin_id"]].products.append(
+            SlotProduct(product_id=row["product_id"], sku=row["sku"], name=row["name"], stock_qty=row["stock_qty"])
+        )
+    return view
+
+
+async def order_view(conn: AsyncConnection, order_id: str, operator_id: int | None) -> OrderView | None:
+    """None when the order is unknown or not visible to this operator (both answer 404, D-049)."""
+    query = _visible(select(orders_projection).where(orders_projection.c.order_id == order_id), operator_id)
+    order = (await conn.execute(query)).mappings().first()
+    if order is None:
+        return None
+    product_zone = _product_zone()
+    lines = (
+        await conn.execute(
+            select(order_items_projection.c.product_id, order_items_projection.c.qty, product_zone.c.zone_id)
+            .outerjoin(product_zone, product_zone.c.product_id == order_items_projection.c.product_id)
+            .where(order_items_projection.c.order_id == order_id)
+            .order_by(order_items_projection.c.product_id)
+        )
+    ).all()
+    items = [OrderLine(product_id=p, qty=q, zone_id=z) for p, q, z in lines]
+    return OrderView(
+        order_id=order["order_id"],
+        status=order["status"],
+        reference=order["reference"],
+        source_company=order["source_company"],
+        assigned_operator_id=order["assigned_operator_id"],
+        items=items,
+        zone_ids=sorted({line.zone_id for line in items if line.zone_id is not None}),
+    )
+
+
+async def route_zones(conn: AsyncConnection, operator_id: int) -> list[int]:
+    """The zones holding products of the operator's active orders, by zone id (nearest neighbor comes Friday)."""
+    product_zone = _product_zone()
+    query = (
+        select(distinct(product_zone.c.zone_id))
+        .join(order_items_projection, order_items_projection.c.product_id == product_zone.c.product_id)
+        .join(orders_projection, orders_projection.c.order_id == order_items_projection.c.order_id)
+    )
+    query = _visible(_active(query), operator_id)
+    return sorted((await conn.execute(query)).scalars().all())

@@ -4,14 +4,27 @@ from sqlalchemy import BigInteger, Column, DateTime, Index, Integer, Table, Text
 
 from core.db.tables import metadata
 
-# Current status per order. updated_at is the occurred_at of the event that set it, so an older
-# event arriving later does not overwrite it (D-024). Columns no event carries are left out (D-025).
+# Current status per order. updated_at is the time of the newest event or order read that set the status, so an
+# older one arriving later does not overwrite it (D-024, D-048). Events carry only the status (D-025); the order sync
+# fills source_company, reference and assigned_operator_id from System 1's order reads (migration 0005, D-046).
 orders_projection = Table(
     "orders_projection",
     metadata,
     Column("order_id", Text, primary_key=True),
     Column("status", Text, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("source_company", Text, nullable=True),
+    Column("reference", Text, nullable=True),
+    Column("assigned_operator_id", BigInteger, nullable=True),
+    Index("ix_orders_projection_operator", "assigned_operator_id"),
+)
+
+# One row per sync: the newest System 1 updated_at it has fully read; moves only after a run with no errors (D-050).
+sync_state = Table(
+    "sync_state",
+    metadata,
+    Column("name", Text, primary_key=True),
+    Column("last_updated_at", DateTime(timezone=True), nullable=False),
 )
 
 # One row per event on an order: the audit action, or the event type for stock and pick events (D-026).
