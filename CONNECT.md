@@ -9,7 +9,7 @@ The links between the kit, the system you build, the system it builds on, your p
 - `Architecture` is your detailed architecture document (Word, PDF, Markdown or text), or `none`. Copied the same way to docs/architecture.md. When the plan or the architecture changes, /docs-check compares them and, if they disagree, proposes an update and a prompt for Claude in the browser.
 
 Kit: C:\Users\razva\.claude\dev-kit
-This system: E:\CV-uri\Proiecte CV\warehouse-intelligence
-Builds on: E:\CV-uri\Proiecte CV\fastapi-auth-orders; API localhost:8000 and warehouse-api-pzhs.onrender.com
-Plan: E:\CV-uri\Proiecte CV\warehouse-intelligence documents\10-Week Plan v2 Warehouse Intelligence.docx
-Architecture: E:\CV-uri\Proiecte CV\warehouse-intelligence documents\Warehouse Intelligence AI System Architecture.docx
+This system: D:\CV-uri\Proiecte CV\warehouse-intelligence
+Builds on: D:\CV-uri\Proiecte CV\fastapi-auth-orders; API localhost:8000 and warehouse-api-pzhs.onrender.com
+Plan: D:\CV-uri\Proiecte CV\warehouse-intelligence documents\10-Week Plan v2 Warehouse Intelligence.docx
+Architecture: D:\CV-uri\Proiecte CV\warehouse-intelligence documents\Warehouse Intelligence AI System Architecture.docx
