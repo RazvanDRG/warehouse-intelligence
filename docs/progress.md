@@ -271,3 +271,21 @@ One entry per session, newest last. Written by `/handoff`.
   - T-010 follow-ups (docs/tasks/T-010-d2.w3.md): 3 README limit lines for Week 3 Wed (overlap window, System 1 UTC times, run the sync after a replay); 4 for the next task (sync_state delete by name, token renew floor, distinct() SAWarning, index without CONCURRENTLY).
   - Still open: T-009 RESTRICT on product_slots.bin_id (Week 3 Wed), T-008 LOW follow-ups, T-006 advisory lock, T-007 LOW follow-ups, Grafana lag dashboard.
 - Next step: /day for Week 3 Wed: seed script for zones, racks, bins and product_slots, plus the T-009 and T-010 follow-ups for that day.
+
+## 2026-12-25 Week 3 Wed, part 1: seed command for the simulated layout (T-011, PR #12 merged)
+- Done: T-011 built; the risk review's LOW findings fixed before the PR; evaluator and risk PASS (loop 2); CI green; squash-merged as 98ac646; branch deleted.
+- Changed:
+  - Backend: `python -m adapters.warehouse.twin.seed` fills six zones, racks, bins and keyword rules and gives each System 1 product one bin, adding only what is missing on later runs; the read client lists products (adapters/warehouse/twin/seed.py, twin/layout.py, read_client.py)
+  - Frontend: none
+  - Database: product_slots.bin_id CASCADE to RESTRICT; applied to local wi, then seeded: 20 racks, 120 bins, 24 rules, 6 products, all in Ambient (alembic/versions/0006_slot_bin_restrict.py)
+  - Tests: seed, layout, product list, refused deletes; database tests connect to 127.0.0.1, because localhost waits 2 s per connection on Windows; 346 pass, 0 skipped (tests/)
+  - Config/CI: none
+  - Docs: README seed command, layout, limits, 346 tests; D-053 to D-056; task file done (README.md, docs/decisions.md, docs/tasks/T-011-d3.w3.md)
+- Plan: did part of Week 3 Wed (the seed the map needs); next Week 3 Wed (d3.w3), what is left: the SVG map in React with zones, colors by stock health and a tooltip on hover
+- State: main at 98ac646 plus this note; no active task; PR #11 open as draft; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-053 products from System 1's API; D-054 a second run only adds; D-055 a bin with products cannot be deleted; D-056 keep the six planned zones.
+- Open questions:
+  - The user adds 15 to 20 grocery products in local System 1 and reruns the seed; until then only Ambient has products. stock_projection on local wi is empty (no events read yet), so /map/zones/{id} shows no sku, name or stock and there is nothing to color by.
+  - React map: no frontend folder yet; the libraries and how the browser gets a System 1 token are the user's decisions. PR #11 (.env.example) waits for the user's merge.
+  - Still open: T-010 follow-ups for the next task (sync_state delete by name, token renew floor, distinct() SAWarning, index without CONCURRENTLY), T-008 LOW follow-ups, T-006 advisory lock, T-007 LOW follow-ups, Grafana lag dashboard.
+- Next step: /day for Week 3 Wed: the React SVG map on GET /map and GET /map/zones/{id} (api/routers/map.py); decide first where stock comes from on local wi.

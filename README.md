@@ -23,7 +23,8 @@ System 1 events → Kafka → index and projections → question or incident →
 - Keeps its own copy of the warehouse from those events: the current status of each order, the current stock of each product, and the history of every order
 - Full replay: that copy can be thrown away and rebuilt from the events Kafka still holds, with the same result
 - Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check and a Docker build
-- One door to System 1: only one adapter file may call it, checked in CI
+- A simulated warehouse layout: one command creates the zones, racks and bins and places every System 1 product in one, and the map endpoints show each zone with its products and active orders
+- One door to System 1: only the adapter's client files may call it, checked in CI
 
 ---
 
@@ -122,6 +123,7 @@ Every message is a JSON envelope:
 - The integration tests run on a real local Kafka broker, in compose and in CI; a full replay rebuilds the projections and keeps the dead letters, and refuses when Kafka has dropped old events unless asked to rebuild a part; two events with the same time keep the first applied (D-030 to D-033)
 - Consumer lag is read from Kafka's saved group offsets, not from inside the reader, so it works wherever the reader runs; `/ops/ready` reports it without failing on it; `/metrics` uses prometheus-client (D-034 to D-036)
 - WI has no users of its own: it asks System 1 who a token belongs to, keeps the answer 60 s in memory, and refuses access when System 1 cannot answer (D-038, D-039)
+- The warehouse layout is simulated and kept in WI: products are placed by keyword rules, a second seed run only adds what is missing, and a bin that holds products cannot be deleted (D-044, D-053 to D-056)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -312,7 +314,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Week 8: UMAP explorer and the Quality Lab simulator
 - Week 9: evaluation, observability and security
 - Week 10: deploy, demo
-- Also: pin versions and image tags, protect `/ops/ready` and `/metrics` before deploy, pass the Postgres user and database names to the API explicitly
+- Also: pin versions and image tags, pass the Postgres user and database names to the API explicitly
 
 ---
 
