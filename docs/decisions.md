@@ -364,3 +364,31 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: the newest time read as the mark (D-050) - loses those orders; the newest time from the list pages - same gap for orders changed between pages.
 - Affects: adapters/warehouse/order_sync.py
 - Context: T-010, Week 3 Tue, review loop 1
+
+## 2026-12-25 D-053: The seed reads products from System 1's API
+- Decision: the twin seed takes its product list from GET /integrations/products, with WI's service account.
+- Why: it knows every product; stock_projection only has products with a stock event, and was empty locally.
+- Not chosen: stock_projection - works with System 1 off, but misses products.
+- Affects: adapters/warehouse/read_client.py, adapters/warehouse/twin/seed.py
+- Context: T-011, Week 3 Wed
+
+## 2026-12-25 D-054: A second seed run only adds what is missing
+- Decision: placed products keep their bin, edited rules and thresholds stay; only new products and missing rows are added.
+- Why: running it again is always safe and never undoes a change made by hand.
+- Not chosen: placing every product again from the current rules - products would move between bins.
+- Affects: adapters/warehouse/twin/seed.py; a changed rule applies only to products placed later
+- Context: T-011, Week 3 Wed
+
+## 2026-12-25 D-055: A bin that holds products cannot be deleted
+- Decision: product_slots.bin_id changes from CASCADE to RESTRICT (migration 0006).
+- Why: deleting a bin, rack or zone silently deleted the places of its products.
+- Not chosen: keeping CASCADE - no migration, but one wrong delete empties part of the map.
+- Affects: product_slots, alembic/versions/0006
+- Context: T-011, Week 3 Wed, T-009 follow-up
+
+## 2026-12-25 D-056: Keep the six planned zones
+- Decision: the map has Fresh, Dairy chilled, Ambient, Household, Beverages heavy and Dispatch; the user adds grocery products by hand in local System 1.
+- Why: they match the architecture; only the demo data is missing (local System 1 has 6 products, none of them groceries).
+- Not chosen: zones for electronics - fit today's products, but change the architecture.
+- Affects: adapters/warehouse/twin/ layout and category rules
+- Context: T-011, Week 3 Wed
