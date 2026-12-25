@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from adapters.warehouse.identity_client import IdentityClient
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import kafka_lag_probe
+from api.routers import auth, ops
 from api.routers import map as map_routes
-from api.routers import ops
 from core.config import Settings
 from core.health import postgres_check, redis_check
 from core.security.token_cache import TokenCache
@@ -39,6 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.token_cache = TokenCache()
     app.include_router(ops.router)
     app.include_router(ops.metrics_router)
+    app.include_router(auth.router)
     app.include_router(map_routes.router)
     return app
 
