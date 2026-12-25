@@ -9,6 +9,8 @@ stock number (D-058). A zone has the health of its worst product, and is empty w
 
 from dataclasses import dataclass, field
 
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -25,6 +27,14 @@ SHAPE = ("x", "y", "w", "h")
 # From best to worst, so the highest rank in a zone is its health.
 HEALTH = ("unknown", "ok", "low", "out")
 EMPTY = "empty"
+
+
+class MapSettings(BaseSettings):
+    """LOW_STOCK_THRESHOLD: stock from 1 to this is low for a product with no limit of its own (D-058)."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    low_stock_threshold: int = Field(default=10, ge=0)
 
 
 @dataclass(frozen=True)

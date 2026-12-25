@@ -5,14 +5,16 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from adapters.warehouse.projections.tables import orders_projection, stock_projection
+from adapters.warehouse.twin.map_queries import MapSettings
 from adapters.warehouse.twin.tables import bins, order_items_projection, product_slots, racks, zones
 from api.main import create_app
-from api.routers.map import get_engine
+from api.routers.map import get_engine, get_map_settings
 from core.config import Settings
 from core.security.identity import Identity
 from tests.dbsupport import upgraded_and_emptied
@@ -95,7 +97,8 @@ def world():
 
 
 def client(url: str | None = None, headers=ADMIN, down: bool = False, **settings) -> TestClient:
-    app = create_app(Settings(_env_file=None, **settings))
+    app = create_app(Settings(_env_file=None))
+    app.dependency_overrides[get_map_settings] = lambda: MapSettings(_env_file=None, **settings)
     source = FakeIdentitySource(down=down)
     source.known[OTHER_TOKEN] = Identity(user_id=str(THEM), role="operator")
     use_fake_identity(app, source)
@@ -354,3 +357,9 @@ def test_stock_health(dairy_with, products, zone, each):
 
 def test_the_default_limit_comes_from_settings(dairy_with):
     assert dairy_with([(1, 15, None)], low_stock_threshold=20) == ("low", ["low"])
+
+
+def test_the_default_limit_is_10_and_never_negative():
+    assert MapSettings(_env_file=None).low_stock_threshold == 10
+    with pytest.raises(ValidationError):
+        MapSettings(_env_file=None, low_stock_threshold=-1)

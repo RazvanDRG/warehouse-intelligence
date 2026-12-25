@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from adapters.warehouse.identity_client import IdentityClient
 from adapters.warehouse.kafka_config import KafkaSettings
 from adapters.warehouse.lag import kafka_lag_probe
+from adapters.warehouse.twin.map_queries import MapSettings
 from api.routers import auth, ops
 from api.routers import map as map_routes
 from core.config import Settings
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
 def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Warehouse Intelligence", lifespan=lifespan)
     app.state.settings = settings or Settings()
+    app.state.map_settings = MapSettings()
     # One cache per API process (D-039).
     app.state.token_cache = TokenCache()
     app.include_router(ops.router)
