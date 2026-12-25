@@ -392,3 +392,38 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: zones for electronics - fit today's products, but change the architecture.
 - Affects: adapters/warehouse/twin/ layout and category rules
 - Context: T-011, Week 3 Wed
+
+## 2026-12-26 D-057: Stock on the map is first filled from System 1's API
+- Decision: `python -m adapters.warehouse.stock_sync` copies every product's stock from GET /integrations/products; the time stored is when the read started, so a newer event wins.
+- Why: events only cover products whose stock moved; the rest would have no number.
+- Not chosen: Kafka events only - untouched products would show no stock data.
+- Affects: adapters/warehouse/stock_sync.py, stock_projection
+- Context: T-012, Week 3 Wed
+
+## 2026-12-26 D-058: The default low-stock limit is 10
+- Decision: a product with no limit of its own is low from 1 to 10 units and out at 0 or less (`LOW_STOCK_THRESHOLD`).
+- Why: product_slots.low_stock_threshold may be empty and needs a default.
+- Not chosen: 5 - warns later; 20 - turns more zones yellow.
+- Affects: core/config.py, adapters/warehouse/twin/map_queries.py
+- Context: T-012, Week 3 Wed
+
+## 2026-12-26 D-059: A zone shows its worst product, with a blue outline for PICKING
+- Decision: one product out of stock makes the zone red, otherwise one low product makes it yellow; orders in PICKING add a blue outline.
+- Why: a zone can be low on stock and in picking at once, and both must stay visible.
+- Not chosen: blue fill - hides the stock color; most common color - hides a single product out of stock.
+- Affects: GET /map, frontend/src/features/map
+- Context: T-012, Week 3 Wed
+
+## 2026-12-26 D-060: Users sign in through WI
+- Decision: WI's POST /auth/login passes the email and password to System 1's login and returns only the access token; the page keeps it for that tab only.
+- Why: it works locally and deployed with no System 1 change, and only the client files call System 1.
+- Not chosen: pasting a token - awkward for a demo; browser calling System 1 - a deployed page needs a System 1 change.
+- Affects: api/routers/, adapters/warehouse/identity_client.py, frontend/src/features/auth
+- Context: T-012, Week 3 Wed; passwords pass through WI and must never be logged
+
+## 2026-12-26 D-061: Frontend libraries
+- Decision: React, TypeScript, Vite, Redux Toolkit with RTK Query; Vitest, Testing Library and jsdom for tests; plain CSS and SVG.
+- Why: the architecture names Redux Toolkit with RTK Query, and later pages reuse it.
+- Not chosen: no state library - caching and reloads written by hand; Tailwind - two more packages.
+- Affects: frontend/
+- Context: T-012, Week 3 Wed
