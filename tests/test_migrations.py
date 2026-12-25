@@ -1,11 +1,14 @@
-"""The Alembic migrations go up, down and up again on the local test database (T-003, T-004, T-005 AC-1, T-009 AC-6)."""
+"""The Alembic migrations go up, down and up again on the test database (T-003, T-004, T-005, T-009, T-011)."""
 
 import asyncio
 
+import pytest
 from alembic import command
-from sqlalchemy import BigInteger, DateTime, Integer, LargeBinary, Text, inspect
+from sqlalchemy import BigInteger, DateTime, Integer, LargeBinary, Text, inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from adapters.warehouse.twin.tables import bins, product_slots, racks, zones
 from tests.dbsupport import alembic_config, database_url_or_skip
 
 
@@ -167,8 +170,9 @@ def rules(url: str, table: str) -> dict:
     return asyncio.run(table_rules(url, table))
 
 
-def check_twin(url: str) -> None:
+def check_twin(url: str, slot_rule: str = "RESTRICT") -> None:
     # T-009 AC-6: the digital twin layout, one bin per product (D-043), order items and category rules (D-044).
+    # T-011 AC-6: up to 0005 deleting a bin deletes its slots; 0006 refuses it (D-055).
     shape = {"x": Integer, "y": Integer, "w": Integer, "h": Integer}
     check_columns(url, "zones", {"id": BigInteger, "name": Text, "category": Text, **shape}, nullable=[], key="id")
     check_columns(url, "racks", {"id": BigInteger, "zone_id": BigInteger, "name": Text, **shape}, nullable=[], key="id")
@@ -219,7 +223,7 @@ def check_twin(url: str) -> None:
     }
     assert rules(url, "product_slots") == {
         "pk": ["product_id"],
-        "fks": [("bin_id", "bins", "CASCADE")],
+        "fks": [("bin_id", "bins", slot_rule)],
         "unique": [],
         "checks": ["ck_product_slots_threshold_not_negative"],
     }
@@ -254,11 +258,20 @@ def test_upgrade_downgrade_upgrade():
     check_twin(url)
     check_sync_state(url)
 
+    # Down to 0005 changes only the delete rule of product_slots.bin_id (T-011 AC-6).
+    command.downgrade(config, "0005")
+    check_twin(url, slot_rule="CASCADE")
+    check_projections(url)
+    check_sync_state(url)
+
+    command.upgrade(config, "head")
+    check_twin(url)
+
     # Down to 0004 removes only the order details and sync_state (T-010 AC-1).
     command.downgrade(config, "0004")
     assert info(url, "sync_state") == {}, "downgrade 0004 left sync_state behind"
     check_projections(url, order_details=False)
-    check_twin(url)
+    check_twin(url, slot_rule="CASCADE")
 
     command.upgrade(config, "head")
     check_projections(url)
@@ -297,3 +310,38 @@ def test_upgrade_downgrade_upgrade():
     check_dead_letters(url)
     check_projections(url)
     check_twin(url)
+
+
+async def try_deletes(url: str) -> None:
+    """In one transaction, rolled back at the end: a full bin, its rack and its zone stay; an empty bin goes."""
+    engine = create_async_engine(url)
+    box = {"x": 0, "y": 0, "w": 1, "h": 1}
+    try:
+        async with engine.connect() as conn:
+
+            async def add(table, **values) -> int:
+                return (await conn.execute(table.insert().values(**values, **box).returning(table.c.id))).scalar_one()
+
+            zone = await add(zones, name="t011-zone", category="t011-zone")
+            rack = await add(racks, zone_id=zone, name="R1")
+            full = await add(bins, rack_id=rack, name="B1", capacity=1)
+            empty = await add(bins, rack_id=rack, name="B2", capacity=1)
+            await conn.execute(product_slots.insert().values(product_id=-11, bin_id=full))
+
+            for table, row_id in ((bins, full), (racks, rack), (zones, zone)):
+                with pytest.raises(IntegrityError):
+                    async with conn.begin_nested():
+                        await conn.execute(table.delete().where(table.c.id == row_id))
+            assert (await conn.execute(bins.delete().where(bins.c.id == empty))).rowcount == 1
+            slot = select(product_slots.c.bin_id).where(product_slots.c.product_id == -11)
+            assert (await conn.execute(slot)).scalar_one() == full
+            await conn.rollback()
+    finally:
+        await engine.dispose()
+
+
+def test_a_bin_that_holds_products_cannot_be_deleted():
+    # T-011 AC-6, D-055
+    url = database_url_or_skip()
+    command.upgrade(alembic_config(url), "head")
+    asyncio.run(try_deletes(url))
