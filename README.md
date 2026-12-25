@@ -278,7 +278,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - When System 1 is down, every protected call answers 503, except `/metrics` with the scrape token
 - The zones, racks, bins and the product to category mapping are simulated: System 1 has no locations and no product categories. Keywords match anywhere in the SKU or name, so an odd name can land in the wrong zone; rules can be edited in `category_rules`, but products already placed do not move
 - The seed runs by hand: a product added to System 1 is on the map only after the next run, and one removed from System 1 keeps its bin
-- A default rack, bin or keyword rule that you delete or rename comes back at the next seed run; a renamed rack or bin then overlaps the one that came back on the map. To switch a rule off, change its category instead of deleting it
+- A default rack, bin or keyword rule that you delete or rename comes back at the next seed run; a renamed rack or bin, or a zone with both its name and category changed, then overlaps the one that came back on the map. To switch a rule off, change its category instead of deleting it
 - The tables are `processed_events`, `dead_letters`, the 3 projections, the 6 digital twin tables and `sync_state`; migrations run by hand (`alembic upgrade head`), not at startup
 - Each `/ops/ready` and `/metrics` call opens new connections to Kafka to read the lag; within the 2 s readiness timeout for a local broker, slower over TLS to Aiven (then it shows `down`)
 - In compose the api container cannot reach the local broker (it advertises 127.0.0.1 only), so there ingest shows `down`; run the API on the host to see the lag
