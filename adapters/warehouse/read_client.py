@@ -1,10 +1,11 @@
-"""Reads orders from System 1 with WI's service account (architecture section 4, D-046, D-047).
+"""Reads orders and products from System 1 with WI's service account (architecture section 4, D-046, D-047, D-053).
 
 ServiceSession logs in at POST /auth/login and keeps only the access token. It renews the token 60 s before the
 exp inside it (read without checking the signature: WI only needs the time), every 10 minutes when exp cannot be
-read, and once more after a 401. ReadClient reads GET /integrations/orders (cursor pages, newest first) and
-GET /integrations/orders/{id}, and checks each answer against the documented fields: anything else raises
-ReadUnavailable, so the caller writes nothing. The token and the login secret are never logged or put in an error.
+read, and once more after a 401. ReadClient reads GET /integrations/orders (cursor pages, newest first),
+GET /integrations/orders/{id} and GET /integrations/products, and checks each answer against the documented fields:
+anything else raises ReadUnavailable, so the caller writes nothing. The token and the login secret are never logged
+or put in an error.
 """
 
 import asyncio
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, RootModel, StrictInt, StrictStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RENEW_BEFORE_SECONDS = 60
@@ -61,6 +62,14 @@ class OrderDetail(OrderSummary):
     items: tuple[OrderItem, ...]
 
 
+@dataclass(frozen=True)
+class Product:
+    product_id: int
+    sku: str
+    name: str
+    stock_qty: int
+
+
 class _Answer(BaseModel):
     # Fields System 1 may add later are ignored.
     model_config = ConfigDict(extra="ignore")
@@ -97,6 +106,17 @@ class _Item(_Answer):
 
 class _Detail(_Summary):
     items: list[_Item]
+
+
+class _Product(_Answer):
+    id: StrictInt
+    sku: StrictStr
+    name: StrictStr
+    stock_qty: StrictInt
+
+
+class _Products(RootModel[list[_Product]]):
+    pass
 
 
 class _Login(_Answer):
@@ -204,6 +224,14 @@ class ReadClient:
         summary = detail.to_summary()
         items = tuple(OrderItem(product_id=i.product_id, qty=i.qty) for i in detail.items)
         return OrderDetail(**vars(summary), items=items)
+
+    async def list_products(self) -> list[Product]:
+        """Every product System 1 has, in one answer (the endpoint has no pages)."""
+        response = await self._get("/integrations/products")
+        if response is None:
+            raise ReadUnavailable("GET /integrations/products answered 404")
+        found = _parse(_Products, response, "/integrations/products").root
+        return [Product(product_id=p.id, sku=p.sku, name=p.name, stock_qty=p.stock_qty) for p in found]
 
     async def aclose(self) -> None:
         await self._http.aclose()

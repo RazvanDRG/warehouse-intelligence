@@ -13,6 +13,7 @@ from adapters.warehouse.read_client import (
     OrderDetail,
     OrderItem,
     OrderSummary,
+    Product,
     ReadClient,
     ReadUnavailable,
     ServiceSession,
@@ -41,7 +42,7 @@ class Clock:
 
 
 class FakeSystem1:
-    """Answers POST /auth/login and the two order reads; records every request."""
+    """Answers POST /auth/login and the order and product reads; records every request."""
 
     def __init__(self, exp_after: float | None = 3600, orders: dict | None = None, pages: list | None = None):
         self.exp_after = exp_after
@@ -52,6 +53,7 @@ class FakeSystem1:
         self.orders = orders or {}
         self.pages = pages or [{"items": [], "next_cursor": None}]
         self.order_status = 200
+        self.products = httpx.Response(200, json=[])
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -64,6 +66,8 @@ class FakeSystem1:
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
         if token not in self.valid:
             return httpx.Response(401, json={"detail": "Invalid token"})
+        if request.url.path == "/integrations/products":
+            return self.products
         if request.url.path == "/integrations/orders":
             cursor = request.url.params.get("cursor")
             index = 0 if cursor is None else int(cursor)
@@ -331,3 +335,39 @@ def test_a_connection_error_is_unavailable():
     client = ReadClient(http, ServiceSession(http, EMAIL, SECRET, clock=Clock()))
     with pytest.raises(ReadUnavailable):
         run(client, lambda c: c.get_order("1"))
+
+
+# T-011 AC-4: the product list
+
+
+def test_lists_every_product():
+    fake = FakeSystem1()
+    fake.products = httpx.Response(
+        200,
+        json=[
+            {"id": 1, "sku": "SKU-010", "name": "Laptop", "stock_qty": 78},
+            {"id": 2, "sku": "SKU-011", "name": "Milk", "stock_qty": 0, "added_later": "ignored"},
+        ],
+    )
+    assert run(make(fake), lambda c: c.list_products()) == [
+        Product(product_id=1, sku="SKU-010", name="Laptop", stock_qty=78),
+        Product(product_id=2, sku="SKU-011", name="Milk", stock_qty=0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(200, json={"items": []}),
+        httpx.Response(200, json=[{"id": 1, "sku": "S", "stock_qty": 1}]),
+        httpx.Response(200, json=[{"id": "1", "sku": "S", "name": "N", "stock_qty": 1}]),
+        httpx.Response(200, text="not json"),
+        httpx.Response(404, json={"detail": "Not Found"}),
+        httpx.Response(500, json={"detail": "x"}),
+    ],
+)
+def test_a_broken_product_list_is_refused(answer):
+    fake = FakeSystem1()
+    fake.products = answer
+    with pytest.raises(ReadUnavailable):
+        run(make(fake), lambda c: c.list_products())

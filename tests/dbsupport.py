@@ -41,7 +41,11 @@ def database_url_or_skip() -> str:
         if os.environ.get("CI") == "true":
             pytest.fail("TEST_DATABASE_URL is required in CI: the database tests must run there")
         pytest.skip("TEST_DATABASE_URL not set: database tests need the local Postgres (see .env.example)")
-    return check_test_database_url(url)
+    parsed = make_url(check_test_database_url(url))
+    if parsed.host == "localhost":
+        # Windows tries ::1 first and waits 2 s per connection, because the ports bind to 127.0.0.1 only.
+        parsed = parsed.set(host="127.0.0.1")
+    return parsed.render_as_string(hide_password=False)
 
 
 def upgraded_and_emptied(tables) -> str:

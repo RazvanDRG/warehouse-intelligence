@@ -66,7 +66,8 @@ product_slots = Table(
     "product_slots",
     metadata,
     Column("product_id", BigInteger, primary_key=True, autoincrement=False),
-    Column("bin_id", BigInteger, ForeignKey("bins.id", ondelete="CASCADE"), nullable=False),
+    # A bin that holds products cannot be deleted (D-055, migration 0006).
+    Column("bin_id", BigInteger, ForeignKey("bins.id", ondelete="RESTRICT"), nullable=False),
     # Empty means the default threshold from config.
     Column("low_stock_threshold", Integer, nullable=True),
     CheckConstraint("low_stock_threshold >= 0", name="ck_product_slots_threshold_not_negative"),
