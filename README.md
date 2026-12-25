@@ -321,6 +321,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - System 1 limits logins per caller address and counts every try, good or bad. Every WI sign-in, and WI's own service login when it runs from the same address, comes from one caller, so many tries by one person can block sign-in and the syncs for everyone for a while; WI has no limit of its own yet
 - A sign-in lasts as long as System 1's access token; then the user signs in again. WI drops the refresh token System 1 issues at each sign-in without cancelling it, so it stays valid there, held by nobody, until it expires
 - The map page is not live: colors change after a reload, and a zone's products are read again on a later hover. It runs on the dev server only, and its tests and build are not in CI yet
+- The map page draws each zone as a plain box: its racks and bins are in the API but not drawn yet, so it does not look like a warehouse floor plan
 - The map route is a list of zones by id, not an ordered walk yet; the zone, rack and bin tables stay empty until the seed command runs
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
 - Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept

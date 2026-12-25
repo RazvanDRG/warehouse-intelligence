@@ -289,3 +289,21 @@ One entry per session, newest last. Written by `/handoff`.
   - React map: no frontend folder yet; the libraries and how the browser gets a System 1 token are the user's decisions. PR #11 (.env.example) waits for the user's merge.
   - Still open: T-010 follow-ups for the next task (sync_state delete by name, token renew floor, distinct() SAWarning, index without CONCURRENTLY), T-008 LOW follow-ups, T-006 advisory lock, T-007 LOW follow-ups, Grafana lag dashboard.
 - Next step: /day for Week 3 Wed: the React SVG map on GET /map and GET /map/zones/{id} (api/routers/map.py); decide first where stock comes from on local wi.
+
+## 2026-12-26 Week 3 Wed, part 2: the warehouse map in the browser (T-012, PR #13 merged)
+- Done: T-012 built; loop 1 risk FAIL (reviewer could not read frontend/, two reviewers shared wi_test), loop 2 evaluator and risk PASS; CI green; squash-merged as 8a9d268; branch deleted. Kit doctor clean; reviewer check for kit 2.5.0: 3/3, 0 false alarms.
+- Changed:
+  - Backend: a command copies product stock from System 1 (adapters/warehouse/stock_sync.py); map endpoints give stock health and a picking flag (twin/map_queries.py, api/routers/map.py); public POST /auth/login signs in through System 1 (api/routers/auth.py, identity_client.py, api/main.py)
+  - Frontend: new React page with sign-in, SVG zones, legend and tooltip, port 5174 (frontend/)
+  - Database: no schema change; stock_sync ran on local wi: 6 products written to stock_projection
+  - Tests: stock sync, stock health, sign-in and the page; 395 Python tests pass, 0 skipped, and 31 page tests (tests/, frontend/src/)
+  - Config/CI: optional LOW_STOCK_THRESHOLD, default 10 (.env.example); CI unchanged, the page is not in CI
+  - Docs: README, D-057 to D-062, task file done
+- Plan: did Week 3 Wed (part 2, the SVG map in React); next Week 3 Thu (d4.w3, per-user filter, exact search bar, frontend build in CI)
+- State: main at 8a9d268 plus this note; no active task; api container rebuilt with the new code on 8001; PR #11 last seen as an open draft; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-057 stock from System 1's API; D-058 low-stock limit 10; D-059 worst product colors the zone, blue outline for PICKING; D-060 sign-in through WI; D-061 Redux Toolkit with RTK Query; D-062 the limit lives in the adapter.
+- Open questions:
+  - User feedback: the page works but looks like cards, not a map. Proposed, not decided: a task before Thu that draws racks and bins colored by stock (GET /map may need them, a contract decision), then a floor plan with zones of different sizes, aisles and dock doors (changes stored positions, a database step). Ask for a reference image.
+  - The user adds 15 to 20 grocery products in local System 1, then reruns the seed and stock_sync; until then only Ambient has products.
+  - T-012 follow-ups: login limit in WI before deploy, LOW_STOCK_THRESHOLD in compose and when left empty, scheduled stock sync (Sat), page in CI (Thu), a lock on wi_test. Older ones still open: T-006 to T-010 LOW follow-ups, Grafana lag dashboard.
+- Next step: decide the map redesign first (frontend/src/features/map/WarehouseMap.tsx, adapters/warehouse/twin/layout.py), then /day for Week 3 Thu.
