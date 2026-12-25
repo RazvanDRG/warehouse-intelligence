@@ -3,9 +3,10 @@
     python -m adapters.warehouse.twin.seed
 
 Safe to run again: only missing zones, racks, bins, rules and products are added. A placed product keeps its bin and
-threshold, and an edited rule stays, so it applies only to products placed later. A default row that was deleted or
-renamed counts as missing and comes back. The products are read first, then everything is written in one transaction:
-any error leaves the tables as they were. A product System 1 no longer has keeps its bin.
+threshold, and an edited rule stays, so it applies only to products placed later. A default rack, bin or rule that was
+deleted or renamed counts as missing and comes back; zones are matched by category, so a renamed zone keeps its name.
+The products are read first, then everything is written in one transaction: any error leaves the tables as they were.
+A product System 1 no longer has keeps its bin.
 """
 
 import asyncio
@@ -15,6 +16,7 @@ from dataclasses import asdict, dataclass
 from typing import Protocol
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from adapters.warehouse.read_client import Product, ReadClient, ReadUnavailable
@@ -29,7 +31,7 @@ class ProductReader(Protocol):
 
 
 class SeedRefused(Exception):
-    """A rule sends a product to a zone that does not exist or has no bins; nothing is written."""
+    """The rows in the tables do not fit the layout or the rules (the message says how); nothing is written."""
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,11 @@ async def add_missing(conn: AsyncConnection, table, key: str, wanted: list[dict]
 
 async def write_layout(conn: AsyncConnection) -> None:
     zone_rows = [{"name": zone.name, "category": zone.category, **asdict(zone.box)} for zone in LAYOUT]
+    found = {name: category for name, category in await conn.execute(select(zones.c.name, zones.c.category))}
+    for zone in LAYOUT:
+        # The name is unique too, so the missing zone could not be added next to this one.
+        if zone.category not in found.values() and zone.name in found:
+            raise SeedRefused(f"zone {zone.name!r} has category {found[zone.name]!r}, expected {zone.category!r}")
     zone_ids = await add_missing(conn, zones, "category", zone_rows)
     for zone in LAYOUT:
         rack_rows = [{"name": rack.name, **asdict(rack.box)} for rack in zone.racks]
@@ -109,6 +116,10 @@ async def main() -> int:
         result = await seed_twin(engine, client)
     except (ReadUnavailable, SeedRefused) as exc:
         print(f"seed stopped, nothing written: {exc}", file=sys.stderr)
+        return 1
+    except (SQLAlchemyError, OSError) as exc:
+        # Only the type: the text can hold the database host or row values.
+        print(f"seed stopped, nothing written: database error {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
         await client.aclose()

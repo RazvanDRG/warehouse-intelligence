@@ -5,15 +5,18 @@ from itertools import combinations
 
 import pytest
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from adapters.warehouse.projections.tables import orders_projection, stock_projection
 from adapters.warehouse.read_client import Product, ReadUnavailable
+from adapters.warehouse.twin import seed as seed_module
 from adapters.warehouse.twin.layout import CATEGORY_RULES, DISPATCH, LAYOUT
 from adapters.warehouse.twin.mapping import category_for
 from adapters.warehouse.twin.seed import SeedRefused, seed_twin
 from adapters.warehouse.twin.tables import bins, category_rules, order_items_projection, product_slots, racks, zones
+from core.config import Settings
 from tests.dbsupport import upgraded_and_emptied
 from tests.test_map import client
 
@@ -254,6 +257,44 @@ def test_a_rule_naming_a_zone_without_bins_is_refused_and_writes_nothing(url):
     with pytest.raises(SeedRefused, match="dispatch"):
         seed(url, [MILK, WATER, SOAP])
     assert snapshot(url) == before, "water, placed before the error, must not stay either"
+
+
+def test_a_zone_with_an_edited_category_is_refused_with_a_clear_message(url):
+    seed(url, [MILK])
+    execute(url, update(zones).where(zones.c.name == "Fresh").values(category="fruit"))
+    before = snapshot(url)
+    with pytest.raises(SeedRefused, match="'Fresh' has category 'fruit', expected 'fresh'"):
+        seed(url, [MILK, SOAP])
+    assert snapshot(url) == before
+
+
+def test_a_renamed_zone_keeps_its_name(url):
+    seed(url, [])
+    execute(url, update(zones).where(zones.c.category == "fresh").values(name="Fruit and veg"))
+    before = snapshot(url)
+    seed(url, [])
+    assert snapshot(url) == before
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (ReadUnavailable("login answered 500"), "login answered 500"),
+        (SeedRefused("no bins"), "no bins"),
+        (OperationalError("SELECT 1", {}, Exception("db.internal.example.com")), "OperationalError"),
+        (ConnectionRefusedError("db.internal.example.com"), "ConnectionRefusedError"),
+    ],
+)
+def test_the_command_ends_with_a_short_message_and_exit_code_1(monkeypatch, capsys, error, shown):
+    async def fail(engine, reader):
+        raise error
+
+    monkeypatch.setattr(seed_module, "Settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(seed_module, "seed_twin", fail)
+    assert asyncio.run(seed_module.main()) == 1
+    message = capsys.readouterr().err
+    assert "nothing written" in message and shown in message
+    assert "db.internal" not in message
 
 
 # AC-5

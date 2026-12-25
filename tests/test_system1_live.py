@@ -1,8 +1,8 @@
-"""T-010 AC-7 (T-009 follow-up): identity_client and read_client against a running local System 1.
+"""T-010 AC-7, T-011: identity_client and read_client against a running local System 1.
 
 Skipped unless System 1 answers on localhost and the service account is set (WI_SERVICE_EMAIL, WI_SERVICE_PASSWORD).
-Read-only: it logs in, asks GET /auth/me and reads one page of orders. Any other host is refused, so the deployed
-System 1 is never reached from a test.
+Read-only: it logs in, asks GET /auth/me, reads one page of orders and the products. Any other host is refused,
+so the deployed System 1 is never reached from a test.
 """
 
 import asyncio
@@ -31,7 +31,7 @@ def local_settings_or_skip() -> ReadSettings:
     return settings
 
 
-def test_service_login_identity_and_one_order_page():
+def test_service_login_identity_one_order_page_and_products():
     settings = local_settings_or_skip()
 
     async def run():
@@ -48,14 +48,17 @@ def test_service_login_identity_and_one_order_page():
                 if len(orders) >= 5:
                     break
             detail = await reader.get_order(orders[0].order_id) if orders else None
-            return who, orders, detail
+            return who, orders, detail, await reader.list_products()
         finally:
             await identity.aclose()
             await reader.aclose()
 
-    who, orders, detail = asyncio.run(run())
+    who, orders, detail, products = asyncio.run(run())
     assert who.role == "service"
     assert who.user_id
     if detail is not None:
         assert detail.order_id == orders[0].order_id
         assert all(item.qty > 0 for item in detail.items)
+    # list_products has already checked every field's type.
+    assert len({product.product_id for product in products}) == len(products)
+    assert all(product.sku and product.name for product in products)
