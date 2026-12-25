@@ -281,7 +281,7 @@ One entry per session, newest last. Written by `/handoff`.
   - Tests: seed, layout, product list, refused deletes; database tests connect to 127.0.0.1, because localhost waits 2 s per connection on Windows; 346 pass, 0 skipped (tests/)
   - Config/CI: none
   - Docs: README seed command, layout, limits, 346 tests; D-053 to D-056; task file done (README.md, docs/decisions.md, docs/tasks/T-011-d3.w3.md)
-- Plan: did part of Week 3 Wed (the seed the map needs); next Week 3 Wed (d3.w3), what is left: the SVG map in React with zones, colors by stock health and a tooltip on hover
+- Plan: did Week 3 Wed (part 1, the seed the map needs); next Week 3 Wed (d3.w3), what is left: the SVG map in React with zones, colors by stock health and a tooltip on hover
 - State: main at 98ac646 plus this note; no active task; PR #11 open as draft; extensions.txt untracked, left alone.
 - Decisions taken by the user: D-053 products from System 1's API; D-054 a second run only adds; D-055 a bin with products cannot be deleted; D-056 keep the six planned zones.
 - Open questions:
