@@ -188,6 +188,30 @@ Target design. Built so far: see Features > Built.
 
 System 1 stays the owner of its data. WI reads it through events, a schema snapshot and read endpoints, never its database. The only write path back is `ActionClient`, after a human approves. `core/` never imports `adapters/`.
 
+### Project structure
+The backend and the frontend are two separate programs in one repo: the page talks to the API only over HTTP, never to the database or to System 1.
+
+```text
+warehouse-intelligence/
+├── frontend/               The web page: React, TypeScript, Vite
+│   └── src/features/       One folder per feature: sign-in, warehouse map
+│
+├── api/                    Backend: the FastAPI app and its endpoints
+├── core/                   Backend: the generic part, with no warehouse terms (events, dead letters, security, health)
+├── adapters/warehouse/     Backend: everything specific to System 1
+│   ├── projections/        WI's own copy of orders and stock, built from Kafka events
+│   └── twin/               The simulated layout and the map queries
+├── pipelines/              Backend: background jobs (placeholder, nothing here yet)
+├── alembic/                Backend: database migrations
+│
+├── tests/                  Backend tests; the page's tests sit next to its code
+├── infra/                  Docker Compose, Prometheus and Grafana settings
+├── tools/                  The check that only the client files call System 1
+└── docs/                   Architecture, plan, decisions, one file per task
+```
+
+The backend folders sit at the root on purpose: the split between the generic `core/` and the System 1 `adapters/` is the main design idea, so it is the first thing you see (D-063).
+
 ---
 
 ## 🧪 Running Locally

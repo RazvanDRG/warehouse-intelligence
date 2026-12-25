@@ -434,3 +434,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: keeping it in core/config.py - breaks that rule.
 - Affects: adapters/warehouse/twin/map_queries.py, api/main.py
 - Context: T-012, Week 3 Wed
+
+## 2026-12-26 D-063: Backend folders stay at the repo root, next to frontend/
+- Decision: api/, core/ and adapters/ stay at the root; the README gets a Project structure section that shows which folders are backend and which are frontend.
+- Why: the split between generic core and System 1 adapters stays visible at first sight, and nothing has to move.
+- Not chosen: a backend/ folder, as in System 1 - a tidier root, but the Docker, CI, Alembic and guard paths all change with no gain for the app.
+- Affects: README.md
+- Context: after T-012, Week 3 Wed
