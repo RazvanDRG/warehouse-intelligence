@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -93,8 +94,8 @@ def world():
     return url, ids
 
 
-def client(url: str | None = None, headers=ADMIN, down: bool = False) -> TestClient:
-    app = create_app(Settings(_env_file=None))
+def client(url: str | None = None, headers=ADMIN, down: bool = False, **settings) -> TestClient:
+    app = create_app(Settings(_env_file=None, **settings))
     source = FakeIdentitySource(down=down)
     source.known[OTHER_TOKEN] = Identity(user_id=str(THEM), role="operator")
     use_fake_identity(app, source)
@@ -133,6 +134,8 @@ def test_map_lists_zones_with_products_and_active_orders(world):
                 **box(0, 0, 100, 50),
                 "product_count": 2,
                 "active_order_count": 2,  # orders 1 and 4
+                "stock_health": "ok",  # product 12 has no stock number and does not count
+                "has_picking": True,  # order 4
             },
             {
                 "id": ids["ambient"],
@@ -141,6 +144,8 @@ def test_map_lists_zones_with_products_and_active_orders(world):
                 **box(0, 60, 100, 50),
                 "product_count": 1,
                 "active_order_count": 1,  # order 2; order 3 is shipped
+                "stock_health": "low",  # 7 units, default limit 10
+                "has_picking": False,
             },
         ]
     }
@@ -167,9 +172,21 @@ def test_zone_detail_has_racks_bins_and_products(world):
                         **box(6, 6, 8, 8),
                         "capacity": 50,
                         "products": [
-                            {"product_id": 10, "sku": "MILK-1L", "name": "Milk 1L", "stock_qty": 40},
+                            {
+                                "product_id": 10,
+                                "sku": "MILK-1L",
+                                "name": "Milk 1L",
+                                "stock_qty": 40,
+                                "stock_health": "ok",
+                            },
                             # A slot before the first stock event: no stock data yet.
-                            {"product_id": 12, "sku": None, "name": None, "stock_qty": None},
+                            {
+                                "product_id": 12,
+                                "sku": None,
+                                "name": None,
+                                "stock_qty": None,
+                                "stock_health": "unknown",
+                            },
                         ],
                     }
                 ],
@@ -239,6 +256,9 @@ def test_operator_map_counts_only_their_orders(world):
     ]
     other = client(url, headers=OTHER).get("/map").json()["zones"]
     assert [z["active_order_count"] for z in other] == [0, 1]
+    # Order 4 is in PICKING and belongs to the first operator only.
+    assert [z["has_picking"] for z in zones_seen] == [True, False]
+    assert [z["has_picking"] for z in other] == [False, False]
 
 
 def test_operator_sees_their_own_order(world):
@@ -265,3 +285,72 @@ def test_operator_gets_their_own_route_but_not_anothers(world):
 def test_operator_can_open_any_zone(world):
     url, ids = world
     assert client(url, headers=OPERATOR).get(f"/map/zones/{ids['ambient']}").status_code == 200
+
+
+# T-012 AC-2, AC-3: stock health per product and per zone (D-058, D-059)
+
+
+async def reseed_stock(url: str, products: list[tuple[int, int | None, int | None]]) -> None:
+    """Puts these (product_id, stock_qty, own limit) in the Dairy bin; None stock means no stock row."""
+    engine = create_async_engine(url, poolclass=NullPool)
+    try:
+        async with engine.begin() as conn:
+            bin_d = (await conn.execute(select(bins.c.id).where(bins.c.name == "D1-1"))).scalar_one()
+            await conn.execute(product_slots.delete())
+            await conn.execute(stock_projection.delete())
+            for product_id, stock_qty, limit in products:
+                await conn.execute(
+                    product_slots.insert().values(product_id=product_id, bin_id=bin_d, low_stock_threshold=limit)
+                )
+                if stock_qty is not None:
+                    await conn.execute(
+                        stock_projection.insert().values(
+                            product_id=product_id, sku=f"S{product_id}", name="x", stock_qty=stock_qty, updated_at=T1
+                        )
+                    )
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+def dairy_with():
+    """Its own rows, so the module's shared world is rebuilt after each use."""
+    url = upgraded_and_emptied(TABLES)
+    ids = asyncio.run(seed(url))
+
+    def health(products, **settings) -> tuple[str, list[str]]:
+        asyncio.run(reseed_stock(url, products))
+        api = client(url, **settings)
+        zone = next(z for z in api.get("/map").json()["zones"] if z["id"] == ids["dairy"])
+        detail = api.get(f"/map/zones/{ids['dairy']}").json()
+        return zone["stock_health"], [p["stock_health"] for p in detail["racks"][0]["bins"][0]["products"]]
+
+    return health
+
+
+@pytest.mark.parametrize(
+    ("products", "zone", "each"),
+    [
+        ([], "empty", []),
+        ([(1, None, None)], "unknown", ["unknown"]),
+        ([(1, 11, None)], "ok", ["ok"]),
+        ([(1, 10, None)], "low", ["low"]),
+        ([(1, 1, None)], "low", ["low"]),
+        ([(1, 0, None)], "out", ["out"]),
+        ([(1, -2, None)], "out", ["out"]),
+        # Its own limit wins over the default, also when it is 0.
+        ([(1, 10, 5)], "ok", ["ok"]),
+        ([(1, 30, 30)], "low", ["low"]),
+        ([(1, 1, 0)], "ok", ["ok"]),
+        # The worst product decides; one with no number does not count.
+        ([(1, 50, None), (2, 3, None)], "low", ["ok", "low"]),
+        ([(1, 50, None), (2, 3, None), (3, 0, None)], "out", ["ok", "low", "out"]),
+        ([(1, 50, None), (2, None, None)], "ok", ["ok", "unknown"]),
+    ],
+)
+def test_stock_health(dairy_with, products, zone, each):
+    assert dairy_with(products) == (zone, each)
+
+
+def test_the_default_limit_comes_from_settings(dairy_with):
+    assert dairy_with([(1, 15, None)], low_stock_threshold=20) == ("low", ["low"])

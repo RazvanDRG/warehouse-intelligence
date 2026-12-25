@@ -1,3 +1,5 @@
+import pytest
+from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
 from core.config import Settings
@@ -25,3 +27,9 @@ def test_explicit_database_url_wins():
 
 def test_empty_database_url_falls_back_to_parts():
     assert make_url(settings(database_url="").sqlalchemy_url()).host == "localhost"
+
+
+def test_low_stock_threshold_is_10_by_default_and_never_negative():
+    assert settings().low_stock_threshold == 10
+    with pytest.raises(ValidationError):
+        settings(low_stock_threshold=-1)

@@ -2,11 +2,14 @@
 
 A product's zone follows from its slot: product_slots -> bins -> racks -> zones (D-043). operator_id limits orders
 to those assigned to that operator; None means every order (admin, D-049). Only active orders are counted (D-051).
+
+Stock health: a product is out at 0 or less, low up to its own limit or default_limit, else ok; unknown without a
+stock number (D-058). A zone has the health of its worst product, and is empty with no products (D-059).
 """
 
 from dataclasses import dataclass, field
 
-from sqlalchemy import distinct, func, select
+from sqlalchemy import case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from adapters.warehouse.projections.tables import orders_projection, stock_projection
@@ -15,7 +18,13 @@ from adapters.warehouse.twin.tables import bins, order_items_projection, product
 # Everything else is still in progress (D-051).
 FINISHED_STATUSES = ("SHIPPED", "CANCELLED", "FAILED_RESERVATION")
 
+PICKING = "PICKING"
+
 SHAPE = ("x", "y", "w", "h")
+
+# From best to worst, so the highest rank in a zone is its health.
+HEALTH = ("unknown", "ok", "low", "out")
+EMPTY = "empty"
 
 
 @dataclass(frozen=True)
@@ -29,6 +38,8 @@ class ZoneSummary:
     h: int
     product_count: int
     active_order_count: int
+    stock_health: str
+    has_picking: bool
 
 
 @dataclass(frozen=True)
@@ -37,6 +48,7 @@ class SlotProduct:
     sku: str | None
     name: str | None
     stock_qty: int | None
+    stock_health: str
 
 
 @dataclass
@@ -102,6 +114,17 @@ def _product_zone():
     )
 
 
+def _health_rank(default_limit: int):
+    """The product's place in HEALTH, from its slot and its stock row (which may be missing)."""
+    qty = stock_projection.c.stock_qty
+    return case(
+        (qty.is_(None), HEALTH.index("unknown")),
+        (qty <= 0, HEALTH.index("out")),
+        (qty <= func.coalesce(product_slots.c.low_stock_threshold, default_limit), HEALTH.index("low")),
+        else_=HEALTH.index("ok"),
+    )
+
+
 def _visible(query, operator_id: int | None):
     if operator_id is None:
         return query
@@ -112,13 +135,21 @@ def _active(query):
     return query.where(orders_projection.c.status.not_in(FINISHED_STATUSES))
 
 
-async def zone_summaries(conn: AsyncConnection, operator_id: int | None) -> list[ZoneSummary]:
+async def zone_summaries(conn: AsyncConnection, operator_id: int | None, default_limit: int) -> list[ZoneSummary]:
     product_zone = _product_zone()
     products = (
-        select(product_zone.c.zone_id, func.count().label("n")).group_by(product_zone.c.zone_id).subquery("products")
+        select(product_zone.c.zone_id, func.count().label("n"), func.max(_health_rank(default_limit)).label("worst"))
+        .join(product_slots, product_slots.c.product_id == product_zone.c.product_id)
+        .outerjoin(stock_projection, stock_projection.c.product_id == product_zone.c.product_id)
+        .group_by(product_zone.c.zone_id)
+        .subquery("products")
     )
     orders = (
-        select(product_zone.c.zone_id, func.count(distinct(order_items_projection.c.order_id)).label("n"))
+        select(
+            product_zone.c.zone_id,
+            func.count(distinct(order_items_projection.c.order_id)).label("n"),
+            func.bool_or(orders_projection.c.status == PICKING).label("picking"),
+        )
         .join(order_items_projection, order_items_projection.c.product_id == product_zone.c.product_id)
         .join(orders_projection, orders_projection.c.order_id == order_items_projection.c.order_id)
     )
@@ -128,16 +159,23 @@ async def zone_summaries(conn: AsyncConnection, operator_id: int | None) -> list
             zones,
             func.coalesce(products.c.n, 0).label("product_count"),
             func.coalesce(orders.c.n, 0).label("active_order_count"),
+            func.coalesce(orders.c.picking, False).label("has_picking"),
+            products.c.worst,
         )
         .outerjoin(products, products.c.zone_id == zones.c.id)
         .outerjoin(orders, orders.c.zone_id == zones.c.id)
         .order_by(zones.c.id)
     )
     rows = (await conn.execute(query)).mappings().all()
-    return [ZoneSummary(**row) for row in rows]
+    summaries = []
+    for row in rows:
+        values = dict(row)
+        worst = values.pop("worst")
+        summaries.append(ZoneSummary(**values, stock_health=EMPTY if worst is None else HEALTH[worst]))
+    return summaries
 
 
-async def zone_detail(conn: AsyncConnection, zone_id: int) -> ZoneView | None:
+async def zone_detail(conn: AsyncConnection, zone_id: int, default_limit: int) -> ZoneView | None:
     zone = (await conn.execute(select(zones).where(zones.c.id == zone_id))).mappings().first()
     if zone is None:
         return None
@@ -166,6 +204,7 @@ async def zone_detail(conn: AsyncConnection, zone_id: int) -> ZoneView | None:
             stock_projection.c.sku,
             stock_projection.c.name,
             stock_projection.c.stock_qty,
+            _health_rank(default_limit).label("health"),
         )
         .outerjoin(stock_projection, stock_projection.c.product_id == product_slots.c.product_id)
         .where(product_slots.c.bin_id.in_(by_bin))
@@ -173,7 +212,13 @@ async def zone_detail(conn: AsyncConnection, zone_id: int) -> ZoneView | None:
     )
     for row in (await conn.execute(product_query)).mappings():
         by_bin[row["bin_id"]].products.append(
-            SlotProduct(product_id=row["product_id"], sku=row["sku"], name=row["name"], stock_qty=row["stock_qty"])
+            SlotProduct(
+                product_id=row["product_id"],
+                sku=row["sku"],
+                name=row["name"],
+                stock_qty=row["stock_qty"],
+                stock_health=HEALTH[row["health"]],
+            )
         )
     return view
 

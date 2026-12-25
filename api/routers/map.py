@@ -2,7 +2,8 @@
 
 Admins and operators get in (D-038). An operator sees only orders assigned to them: zone counts include only their
 orders, another operator's order answers 404 and another operator's route 403 (D-049). The route lists the zones
-of the operator's active orders by zone id; the nearest-neighbor order comes on Friday.
+of the operator's active orders by zone id; the nearest-neighbor order comes on Friday. Stock health is worked out
+in map_queries, with the default limit from settings (D-058, D-059).
 """
 
 from typing import Annotated, Literal
@@ -23,6 +24,10 @@ map_reader = require_role(ADMIN, "operator")
 
 def get_engine(request: Request) -> AsyncEngine:
     return request.app.state.engine
+
+
+def get_low_stock_threshold(request: Request) -> int:
+    return request.app.state.settings.low_stock_threshold
 
 
 def visible_operator(identity: Identity) -> int | None:
@@ -49,6 +54,8 @@ class ZoneOut(Shape):
     category: str
     product_count: int
     active_order_count: int
+    stock_health: Literal["empty", "unknown", "ok", "low", "out"]
+    has_picking: bool
 
 
 class MapOut(BaseModel):
@@ -60,6 +67,7 @@ class ProductOut(BaseModel):
     sku: str | None
     name: str | None
     stock_qty: int | None
+    stock_health: Literal["unknown", "ok", "low", "out"]
 
 
 class BinOut(Shape):
@@ -106,19 +114,20 @@ class RouteOut(BaseModel):
 
 Reader = Annotated[Identity, Depends(map_reader)]
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
+LowStockLimit = Annotated[int, Depends(get_low_stock_threshold)]
 
 
 @router.get("", response_model=MapOut)
-async def warehouse_map(identity: Reader, engine: Engine) -> MapOut:
+async def warehouse_map(identity: Reader, engine: Engine, limit: LowStockLimit) -> MapOut:
     async with engine.connect() as conn:
-        found = await map_queries.zone_summaries(conn, visible_operator(identity))
+        found = await map_queries.zone_summaries(conn, visible_operator(identity), limit)
     return MapOut(zones=[ZoneOut.model_validate(zone, from_attributes=True) for zone in found])
 
 
 @router.get("/zones/{zone_id}", response_model=ZoneDetailOut)
-async def zone(zone_id: int, _: Reader, engine: Engine) -> ZoneDetailOut:
+async def zone(zone_id: int, _: Reader, engine: Engine, limit: LowStockLimit) -> ZoneDetailOut:
     async with engine.connect() as conn:
-        found = await map_queries.zone_detail(conn, zone_id)
+        found = await map_queries.zone_detail(conn, zone_id, limit)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="zone not found")
     return ZoneDetailOut.model_validate(found, from_attributes=True)
