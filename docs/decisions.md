@@ -427,3 +427,10 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: no state library - caching and reloads written by hand; Tailwind - two more packages.
 - Affects: frontend/
 - Context: T-012, Week 3 Wed
+
+## 2026-12-26 D-062: The low-stock limit lives in the warehouse adapter (replaces the place named in D-058)
+- Decision: `LOW_STOCK_THRESHOLD` is read by `MapSettings` in adapters/warehouse/twin/map_queries.py, not by core/config.py; the limit stays 10.
+- Why: core/ holds no warehouse terms, and a test checks it.
+- Not chosen: keeping it in core/config.py - breaks that rule.
+- Affects: adapters/warehouse/twin/map_queries.py, api/main.py
+- Context: T-012, Week 3 Wed

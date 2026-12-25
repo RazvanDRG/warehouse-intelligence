@@ -132,9 +132,10 @@ button:disabled {
   outline: none;
 }
 
-.zone:focus-visible rect {
-  stroke: #1c2229;
-  stroke-dasharray: 14 8;
+/* Around the zone, not on its border: the border may be the blue picking outline. */
+.zone:focus-visible {
+  outline: 3px dashed #1c2229;
+  outline-offset: 2px;
 }
 
 .zone-name {

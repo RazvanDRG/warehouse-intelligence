@@ -317,8 +317,9 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Each order sync reads again from 5 minutes before its last mark. That overlap is the only cover for System 1's clock running behind WI's, or a change saved late: an order delayed by more than that is missed until it changes again
 - System 1 stores order times without a time zone, so the times WI reads are right only while System 1's database session runs in UTC
 - The stock sync runs by hand: until it runs, a product with no stock event shows "No stock data". After a full replay, run it again. If System 1's clock runs behind WI's, an event sent just after a sync can be ignored until that product's next event or the next sync. A product removed from System 1 keeps its last number
-- System 1 limits logins per caller address, and every WI sign-in comes from the same one, so many failed tries by one person can block sign-in for everyone for a while; WI has no limit of its own yet
-- A sign-in lasts as long as System 1's access token; then the user signs in again. There is no refresh
+- A stock number edited by hand in System 1 sends no event, so the map keeps the old one until that product's next order event or the next stock sync, with no sign that it is old
+- System 1 limits logins per caller address and counts every try, good or bad. Every WI sign-in, and WI's own service login when it runs from the same address, comes from one caller, so many tries by one person can block sign-in and the syncs for everyone for a while; WI has no limit of its own yet
+- A sign-in lasts as long as System 1's access token; then the user signs in again. WI drops the refresh token System 1 issues at each sign-in without cancelling it, so it stays valid there, held by nobody, until it expires
 - The map page is not live: colors change after a reload, and a zone's products are read again on a later hover. It runs on the dev server only, and its tests and build are not in CI yet
 - The map route is a list of zones by id, not an ordered walk yet; the zone, rack and bin tables stay empty until the seed command runs
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
