@@ -5,7 +5,7 @@ An AI layer that attaches to the Warehouse Operations Service (System 1) and mak
 The flow it is built for:
 System 1 events → Kafka → index and projections → question or incident → answer with citations or a proposed action → human approval
 
-**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon), then order details from System 1 and the map endpoints (Week 3 Tue), and a seed command that fills the simulated layout (Week 3 Wed). The AI modules come next (see Future Improvements).
+**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon), then order details from System 1 and the map endpoints (Week 3 Tue), a seed command that fills the simulated layout, and the first page: a warehouse map colored by stock health (Week 3 Wed). The AI modules come next (see Future Improvements).
 
 ## 🌐 Live Demo
 
@@ -24,6 +24,7 @@ System 1 events → Kafka → index and projections → question or incident →
 - Full replay: that copy can be thrown away and rebuilt from the events Kafka still holds, with the same result
 - Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check and a Docker build
 - A simulated warehouse layout: one command creates the zones, racks and bins and places every System 1 product in one, and the map endpoints show each zone with its products and active orders
+- A warehouse map in the browser: sign in with a System 1 account, see each zone colored by stock health, and hover over one for its products, stock and active orders
 - One door to System 1: only the adapter's client files may call it, checked in CI
 
 ---
@@ -35,8 +36,12 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (346 tests), Ruff (lint and format)
+- Pytest (395 tests), Ruff (lint and format)
 - GitHub Actions (CI)
+
+**Frontend**
+- React 19, TypeScript, Vite, Redux Toolkit with RTK Query; the map is plain SVG
+- Vitest, Testing Library and jsdom (31 tests)
 
 **Observability**
 - Prometheus and Grafana in the local stack; Prometheus scrapes the API's `/metrics` (prometheus-client)
@@ -58,6 +63,10 @@ System 1 events → Kafka → index and projections → question or incident →
 - Layout seed: `python -m adapters.warehouse.twin.seed` fills the simulated layout (`adapters/warehouse/twin/layout.py`): six zones (Fresh, Dairy chilled, Ambient, Household, Beverages heavy, Dispatch), 4 racks of 6 bins in each except Dispatch, and the default keyword rules. It reads every product from System 1 (`GET /integrations/products`) and gives each one the emptiest bin of its zone. Running it again adds only what is missing: placed products, edited rules and thresholds stay (D-053, D-054, D-056). Everything is written in one transaction, or nothing is
 - Order details from System 1 (migration 0005): `python -m adapters.warehouse.order_sync` logs in with WI's service account (`adapters/warehouse/read_client.py`, renewed 60 s before the token expires, once more after a 401, D-047), reads the orders changed since its last good run from `GET /integrations/orders` and each one from `GET /integrations/orders/{id}`, then writes `source_company`, `reference` and `assigned_operator_id` to `orders_projection` and the products to `order_items_projection`. The status changes only when System 1's answer is newer (D-048). The last run is kept in `sync_state` and moves only after a run with no errors, never past the time the run started; each run reads again from 5 minutes before it, so orders changed during a run are not lost. A full replay clears it, so the next run reads every order again (D-046, D-050, D-052). Answers that do not match the documented fields stop the run before anything is written
 - Map endpoints for admins and operators: `GET /map` (zones with their product and active order counts), `GET /map/zones/{id}` (racks, bins and the products in them with their stock), `GET /map/orders/{order_id}` (items and the zone of each) and `GET /map/route?operator_id=` (the zones of that operator's active orders). An operator sees only their own orders: another operator's order is 404, another operator's route 403 (D-049). Active means not shipped, cancelled or failed (D-051)
+- Stock health on the map endpoints: a product is `out` (0 or less), `low` (1 up to its own limit, or `LOW_STOCK_THRESHOLD`, default 10), `ok`, or `unknown` when WI has no stock number. A zone has the health of its worst product, or `empty` with no products, and `has_picking` says whether it has orders in PICKING; an operator's flag counts only their own (D-058, D-059)
+- Stock from System 1: `python -m adapters.warehouse.stock_sync` copies every product's stock from `GET /integrations/products` into `stock_projection`, with the time the read started, so a number from a later event is kept. Everything is written in one transaction, or nothing is (D-057)
+- Sign-in: `POST /auth/login` passes the email and password to System 1's login and returns only the access token, and only to an admin or operator. WI stores neither and never logs them (D-060)
+- Map page (`frontend/`): zones drawn at their stored positions, gray (empty or no stock data), green, yellow or red by stock health, with a blue outline for orders in PICKING and a legend. Hovering over a zone, or reaching it with the keyboard, shows its products (worst first, at most 8), stock and active order count. The token is kept for the browser tab only
 - Local stack on 127.0.0.1 only, so nothing is reachable from the network
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
@@ -124,6 +133,8 @@ Every message is a JSON envelope:
 - Consumer lag is read from Kafka's saved group offsets, not from inside the reader, so it works wherever the reader runs; `/ops/ready` reports it without failing on it; `/metrics` uses prometheus-client (D-034 to D-036)
 - WI has no users of its own: it asks System 1 who a token belongs to, keeps the answer 60 s in memory, and refuses access when System 1 cannot answer (D-038, D-039)
 - The warehouse layout is simulated and kept in WI: products are placed by keyword rules, a second seed run only adds what is missing, and a bin that holds products cannot be deleted (D-044, D-053 to D-056)
+- A zone shows its worst product, so one product out of stock is never hidden, and picking is an outline, so it does not hide the stock color (D-058, D-059)
+- Users sign in through WI, so System 1 needs no change and is still called only from the client files; the page uses Redux Toolkit with RTK Query (D-060, D-061)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -191,16 +202,23 @@ curl -H "Authorization: Bearer <METRICS_TOKEN>" localhost:8001/metrics # consume
 # with WI_SERVICE_EMAIL and WI_SERVICE_PASSWORD set in .env (a System 1 user with the service role)
 .venv/Scripts/python -m adapters.warehouse.order_sync   # copies order details and items from System 1; run it again after a full replay
 .venv/Scripts/python -m adapters.warehouse.twin.seed    # fills the simulated zones, racks and bins, and places System 1's products
+.venv/Scripts/python -m adapters.warehouse.stock_sync   # copies each product's stock from System 1; run it again after a full replay
 curl -H "Authorization: Bearer <admin or operator token>" localhost:8001/map
+# the map page (Node 22.12 or newer), with the API on 8001 and System 1 running
+npm --prefix frontend install
+npm --prefix frontend run dev                           # http://localhost:5174, sign in with a System 1 admin or operator
 docker compose --env-file .env -f infra/docker-compose.yml down
 ```
 
-Ports avoid System 1 (5432, 8000): API 8001, Postgres 5433, Redis 6379, Kafka 9092, Prometheus 9090, Grafana 3000.
+After a code change, add `--build` to `up -d` so the API container runs the new code.
+
+Ports avoid System 1 (5432, 8000, 5173): API 8001, map page 5174, Postgres 5433, Redis 6379, Kafka 9092, Prometheus 9090, Grafana 3000.
 
 ### Run tests
 ```sh
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # bin/ instead of Scripts/ on Linux and macOS
 .venv/Scripts/python -m ruff check . && .venv/Scripts/python -m pytest -q && .venv/Scripts/python tools/boundary_check.py
+npm --prefix frontend test && npm --prefix frontend run build   # the page: tests, type check and build
 ```
 
 The database tests need a separate test database. Without one they are skipped locally (CI always runs them):
@@ -233,8 +251,9 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 | GET | `/ops/live` | The API process is up | Public |
 | GET | `/ops/ready` | Postgres and Redis answer (200) or which one is down (503), plus the ingest status and lag | Admin (System 1 token) |
 | GET | `/metrics` | Consumer lag per topic partition and ingest up, in Prometheus text | Admin, or Prometheus with `METRICS_TOKEN` (D-045) |
-| GET | `/map` | Zones with their shape, product count and active order count | Admin; operator (counts only their orders) |
-| GET | `/map/zones/{id}` | One zone with its racks, bins and the products in them with their stock; 404 if unknown | Admin, operator |
+| POST | `/auth/login` | Signs in through System 1 and returns the access token; 401 wrong email or password, 403 role without access, 429 too many tries, 503 System 1 not answering | Public (D-060) |
+| GET | `/map` | Zones with their shape, product count, active order count, stock health and picking flag | Admin; operator (counts only their orders) |
+| GET | `/map/zones/{id}` | One zone with its racks, bins and the products in them with their stock and stock health; 404 if unknown | Admin, operator |
 | GET | `/map/orders/{order_id}` | One order with its items and the zone of each; 404 if unknown or not the operator's | Admin; operator (own orders) |
 | GET | `/map/route?operator_id=` | The zones of that operator's active orders, by zone id (`method: "unordered"`) | Admin; operator (own id, else 403) |
 
@@ -242,7 +261,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🧪 Testing Strategy
 
-- 346 tests, run in CI on every push (the live System 1 test skips there)
+- 395 Python tests, run in CI on every push (the live System 1 test skips there), and 31 page tests, run locally for now
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - Replay refusals without a broker: `latest` offset reset, a group that already read, a trimmed topic, and a configured topic Kafka does not report (none or only some found, with or without `allow_partial`), each before the database is touched
 - Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs; a lag read cut off by the timeout while connecting still closes its Kafka connections
@@ -257,6 +276,9 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - Identity with a fake System 1 (httpx mock transport): 401/403 refused, a timeout, connection error, other status or a body without id and role refused as unavailable; the cache (60 s, 1000 entries, hashed keys); `require_role` and the ops endpoints for no token, operator, admin, System 1 down and the scrape token
 - System 1 order reads with a fake System 1: service login, renewal 60 s before exp (every 10 minutes when exp cannot be read), one new login after a 401, no secret in logs or errors, cursor pages, the product list, and broken answers refused; the order sync on a real Postgres: details and items written, a second run changes nothing, an older answer keeps the newer status, an error leaves the last-run mark unchanged, an order created during a run is read by the next one; the map endpoints for admin and operators (own orders only, 404 and 403); a live test against a local System 1, skipped when it is not running
 - The layout seed: racks and bins inside their parent with nothing overlapping, the default keyword rules, and on a real Postgres every product in one bin of the right zone, a second run that changes nothing, edited rules and thresholds kept, nothing written when System 1 is down or a rule names a zone without bins, and the seeded zones on `/map`; a bin that holds products cannot be deleted
+- Stock sync, on a real Postgres: every product filled, an older row replaced, a newer number from an event kept, nothing written when System 1 cannot be read. Stock health: each level and its edges, a product's own limit, the worst product deciding, and an operator's picking flag
+- Sign-in with a fake System 1: each refusal has its own status, only the access token comes back, and no password, token or email reaches the logs or an error
+- The page, with a fake API: position, color, outline and legend of the zones; the tooltip by mouse and keyboard, product names shown as plain text; sign-in, loading, empty, expired and error messages; signing out drops the loaded data
 - A test makes sure `core/` never imports `adapters/`
 - Tests read `docker-compose.yml` and check every port binds to 127.0.0.1 and avoids System 1's ports
 - The database URL is tested with passwords that contain `@`, `:` and `/`
@@ -294,6 +316,11 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - After a full replay, run the order sync again: the replay rebuilds orders without those fields, so operators see no orders until then
 - Each order sync reads again from 5 minutes before its last mark. That overlap is the only cover for System 1's clock running behind WI's, or a change saved late: an order delayed by more than that is missed until it changes again
 - System 1 stores order times without a time zone, so the times WI reads are right only while System 1's database session runs in UTC
+- The stock sync runs by hand: until it runs, a product with no stock event shows "No stock data". After a full replay, run it again. If System 1's clock runs behind WI's, an event sent just after a sync can be ignored until that product's next event or the next sync. A product removed from System 1 keeps its last number
+- A stock number edited by hand in System 1 sends no event, so the map keeps the old one until that product's next order event or the next stock sync, with no sign that it is old
+- System 1 limits logins per caller address and counts every try, good or bad. Every WI sign-in, and WI's own service login when it runs from the same address, comes from one caller, so many tries by one person can block sign-in and the syncs for everyone for a while; WI has no limit of its own yet
+- A sign-in lasts as long as System 1's access token; then the user signs in again. WI drops the refresh token System 1 issues at each sign-in without cancelling it, so it stays valid there, held by nobody, until it expires
+- The map page is not live: colors change after a reload, and a zone's products are read again on a later hover. It runs on the dev server only, and its tests and build are not in CI yet
 - The map route is a list of zones by id, not an ordered walk yet; the zone, rack and bin tables stay empty until the seed command runs
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent
 - Picked quantities from `wms.pick.completed` are checked but not stored; only a history row is kept
