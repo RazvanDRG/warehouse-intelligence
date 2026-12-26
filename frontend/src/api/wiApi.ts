@@ -41,7 +41,33 @@ export interface ZoneDetail {
   racks: { bins: { products: Product[] }[] }[];
 }
 
-type WithAuth = { auth: AuthState };
+/** GET /map/operators: an admin gets everyone with active orders, an operator only themselves. */
+export interface Operator {
+  operator_id: number;
+  active_order_count: number;
+}
+
+export interface FoundProduct {
+  product_id: number;
+  sku: string;
+  name: string;
+  stock_qty: number;
+  stock_health: ProductHealth;
+  /** The place is empty for a product with no bin yet. */
+  zone_id: number | null;
+  zone_name: string | null;
+  rack_name: string | null;
+  bin_name: string | null;
+}
+
+/** GET /map/search: products is a short list, total and zone_ids cover every match. */
+export interface SearchResult {
+  products: FoundProduct[];
+  total: number;
+  zone_ids: number[];
+}
+
+type WithAuth ={ auth: AuthState };
 
 const send = fetchBaseQuery({
   baseUrl: API_URL,
@@ -75,7 +101,24 @@ export const wiApi = createApi({
     getZone: build.query<ZoneDetail, number>({
       query: (id) => `/map/zones/${id}`,
     }),
+    getOperators: build.query<Operator[], void>({
+      query: () => "/map/operators",
+      transformResponse: (answer: { operators: Operator[] }) => answer.operators,
+    }),
+    getOperatorZones: build.query<number[], number>({
+      query: (operator_id) => ({ url: "/map/route", params: { operator_id } }),
+      transformResponse: (answer: { zone_ids: number[] }) => answer.zone_ids,
+    }),
+    searchProducts: build.query<SearchResult, string>({
+      query: (q) => ({ url: "/map/search", params: { q } }),
+    }),
   }),
 });
 
-export const { useGetZonesQuery, useGetZoneQuery } = wiApi;
+export const {
+  useGetZonesQuery,
+  useGetZoneQuery,
+  useGetOperatorsQuery,
+  useGetOperatorZonesQuery,
+  useSearchProductsQuery,
+} = wiApi;

@@ -1,4 +1,4 @@
-import { HEALTH, PICKING_COLOR } from "./health";
+import { HEALTH, OPERATOR_COLOR, PICKING_COLOR, SEARCH_COLOR } from "./health";
 
 const ITEMS = [
   { label: HEALTH.ok.label, fill: HEALTH.ok.fill },
@@ -19,6 +19,14 @@ export function Legend() {
       <li>
         <span className="swatch" style={{ border: `3px solid ${PICKING_COLOR}` }} />
         Orders being picked
+      </li>
+      <li>
+        <span className="swatch" style={{ background: SEARCH_COLOR }} />
+        Search match
+      </li>
+      <li>
+        <span className="swatch" style={{ border: `3px solid ${OPERATOR_COLOR}` }} />
+        Chosen operator's zones
       </li>
     </ul>
   );

@@ -63,6 +63,23 @@ jobs:
           TEST_KAFKA_BOOTSTRAP_SERVERS: 127.0.0.1:9092
       - run: python tools/boundary_check.py
 
+  # The map page (D-067). The build script runs the type check first.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
   docker:
     runs-on: ubuntu-latest
     steps:

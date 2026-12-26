@@ -10,6 +10,12 @@ export const HEALTH: Record<ZoneHealth, { label: string; fill: string }> = {
 };
 
 export const PICKING_COLOR = "#1d5fd1";
+/** Fill of a zone with a search match, and inner frame of the chosen operator's zones (D-066). */
+export const SEARCH_COLOR = "#cbb2f0";
+export const OPERATOR_COLOR = "#c4560a";
+
+/** Seconds before an answer is asked for again on its next use. */
+export const FRESH_FOR = 15;
 
 const WORST_FIRST: ProductHealth[] = ["out", "low", "ok", "unknown"];
 
