@@ -5,7 +5,7 @@ An AI layer that attaches to the Warehouse Operations Service (System 1) and mak
 The flow it is built for:
 System 1 events → Kafka → index and projections → question or incident → answer with citations or a proposed action → human approval
 
-**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon), then order details from System 1 and the map endpoints (Week 3 Tue), a seed command that fills the simulated layout, and the first page: a warehouse map colored by stock health (Week 3 Wed). The AI modules come next (see Future Improvements).
+**Status:** week 3 of 10. The repo skeleton is done (API with health checks, the local stack, tests and CI), and the Kafka event reader is built, with a duplicate check that handles each event once, projections and a full replay, tested against a local Kafka broker (not yet against Aiven). WI identity through System 1 and the digital twin tables are in (Week 3 Mon), then order details from System 1 and the map endpoints (Week 3 Tue), a seed command that fills the simulated layout, and the first page: a warehouse map colored by stock health (Week 3 Wed), and an operator filter and an exact product search on it (Week 3 Thu). The AI modules come next (see Future Improvements).
 
 ## 🌐 Live Demo
 
@@ -138,6 +138,7 @@ Every message is a JSON envelope:
 - The warehouse layout is simulated and kept in WI: products are placed by keyword rules, a second seed run only adds what is missing, and a bin that holds products cannot be deleted (D-044, D-053 to D-056)
 - A zone shows its worst product, so one product out of stock is never hidden, and picking is an outline, so it does not hide the stock color (D-058, D-059)
 - Users sign in through WI, so System 1 needs no change and is still called only from the client files; the page uses Redux Toolkit with RTK Query (D-060, D-061)
+- The server decides who is listed in the operator filter, so an operator never learns about others; the search matches word starts, so results stay exact (D-064, D-065)
 - Every deployment and local run sets its own `KAFKA_GROUP_ID`, so a local run never takes messages from the deployed reader (D-012)
 - Schema changes go through Alembic migrations with a working downgrade, on WI's own database only (D-013)
 - The duplicate check wraps the handler, so its writes and the processed_events row are saved together or not at all, and the event reader holds no database code (D-014, D-015)
@@ -326,7 +327,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## ⚠️ Limits
 
-- No AI features yet: this is the week 1 skeleton
+- No AI features yet: search by meaning and the LLM gateway come in week 5
 - `/ops/live` is public, like System 1's health ping
 - A token revoked in System 1 keeps working in WI for up to 60 s (the identity cache); each API process has its own cache
 - When System 1 is down, every protected call answers 503, except `/metrics` with the scrape token
@@ -364,8 +365,7 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 
 ## 🔧 Future Improvements
 
-- Week 2: Kafka ingestion and projections
-- Week 3: digital twin and the warehouse map
+- Rest of week 3: the pick route and live updates on the map
 - Week 4: process topology
 - Week 5: indexing, hybrid search and the LLM gateway
 - Week 6: copilot, router and safe text-to-SQL

@@ -307,3 +307,22 @@ One entry per session, newest last. Written by `/handoff`.
   - The user adds 15 to 20 grocery products in local System 1, then reruns the seed and stock_sync; until then only Ambient has products.
   - T-012 follow-ups: login limit in WI before deploy, LOW_STOCK_THRESHOLD in compose and when left empty, scheduled stock sync (Sat), page in CI (Thu), a lock on wi_test. Older ones still open: T-006 to T-010 LOW follow-ups, Grafana lag dashboard.
 - Next step: decide the map redesign first (frontend/src/features/map/WarehouseMap.tsx, adapters/warehouse/twin/layout.py), then /day for Week 3 Thu.
+
+## 2026-12-26 Week 3 Thu: operator filter and exact search on the map (T-013, PR #14 merged)
+- Done: T-013 built; loop 1 evaluator and risk PASS, a second evaluator the user asked for also PASS; CI green; squash-merged as 4abb5ce; branch deleted. Reviewer check for kit 2.5.1: 3/3, 0 false alarms.
+- Changed:
+  - Backend: two read-only addresses, GET /map/operators (an operator gets only their own entry) and GET /map/search (start of the SKU or of a word in the name, with stock and place) (api/routers/map.py, twin/map_queries.py)
+  - Frontend: a search box that fills matching zones purple, an operator filter that frames their zones in orange (frontend/src/features/map/)
+  - Database: none
+  - Tests: access, who sees whom, matching and special characters; 407 Python tests pass, 0 skipped, and 47 page tests (tests/test_map.py, frontend/src/)
+  - Config/CI: a frontend job tests and builds the page (.github/workflows/ci.yml)
+  - Docs: README, D-064 to D-067, task file done
+- Plan: did Week 3 Thu (d4.w3, per-user filter, exact search bar, frontend build in CI); next Week 3 Fri (d5.w3, pick route with nearest-neighbor over zones)
+- State: main at 4abb5ce plus this note; no active task; api container rebuilt with the T-013 code on 8001; the page's dev server was started from this session on 5174; PR #11 still an open draft; extensions.txt untracked, left alone.
+- Decisions taken by the user: D-064 two map endpoints; D-065 search by word starts; D-066 purple fill and orange frame; D-067 page checks in CI. Working style: change files with the Edit tool; a script is created with Write first, then run in a separate command.
+- Open questions:
+  - Map redesign still undecided: the page looks like cards, not a map (racks and bins, then a floor plan; may touch the API contract and stored positions). Ask for a reference image.
+  - The user adds 15 to 20 grocery products in local System 1, then reruns the seed and stock_sync; until then only Ambient has products.
+  - The live System 1 test failed once because WI's service account had the admin role; the user fixed it. A 403 there means: check that account's role first.
+  - T-013 follow-ups in its task file (search snapshot Sat, statement timeout Week 10). From T-012: login limit in WI, LOW_STOCK_THRESHOLD in compose and when left empty, scheduled stock sync (Sat), a lock on wi_test, failing map tests print the local test password. Older LOW follow-ups and the Grafana lag dashboard are still open.
+- Next step: decide the map redesign or /day for Week 3 Fri, which orders the zones in GET /map/route (route_zones in adapters/warehouse/twin/map_queries.py, RouteOut.method in api/routers/map.py).
