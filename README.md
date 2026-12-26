@@ -22,9 +22,10 @@ System 1 events → Kafka → index and projections → question or incident →
 - A bad message never blocks the rest: unreadable messages and events whose handler keeps failing are kept in a dead-letter table with their error, and the reader moves on
 - Keeps its own copy of the warehouse from those events: the current status of each order, the current stock of each product, and the history of every order
 - Full replay: that copy can be thrown away and rebuilt from the events Kafka still holds, with the same result
-- Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check and a Docker build
+- Every push is checked by CI: lint, format, tests (database tests on a real Postgres), the one-door boundary check, the page's tests and build, and a Docker build
 - A simulated warehouse layout: one command creates the zones, racks and bins and places every System 1 product in one, and the map endpoints show each zone with its products and active orders
 - A warehouse map in the browser: sign in with a System 1 account, see each zone colored by stock health, and hover over one for its products, stock and active orders
+- On the map, find a product by SKU or name and see which zones hold it, or choose an operator and see the zones they pick from
 - One door to System 1: only the adapter's client files may call it, checked in CI
 
 ---
@@ -36,12 +37,12 @@ System 1 events → Kafka → index and projections → question or incident →
 - aiokafka (Kafka consumer for System 1 events)
 - PostgreSQL 16 with pgvector (vector search inside Postgres), schema managed with Alembic (versioned migrations)
 - Docker (multi-stage image, non-root user) and Docker Compose, with a single local Kafka broker (apache/kafka) for development and the integration tests
-- Pytest (395 tests), Ruff (lint and format)
+- Pytest (407 tests), Ruff (lint and format)
 - GitHub Actions (CI)
 
 **Frontend**
 - React 19, TypeScript, Vite, Redux Toolkit with RTK Query; the map is plain SVG
-- Vitest, Testing Library and jsdom (31 tests)
+- Vitest, Testing Library and jsdom (47 tests)
 
 **Observability**
 - Prometheus and Grafana in the local stack; Prometheus scrapes the API's `/metrics` (prometheus-client)
@@ -67,6 +68,8 @@ System 1 events → Kafka → index and projections → question or incident →
 - Stock from System 1: `python -m adapters.warehouse.stock_sync` copies every product's stock from `GET /integrations/products` into `stock_projection`, with the time the read started, so a number from a later event is kept. Everything is written in one transaction, or nothing is (D-057)
 - Sign-in: `POST /auth/login` passes the email and password to System 1's login and returns only the access token, and only to an admin or operator. WI stores neither and never logs them (D-060)
 - Map page (`frontend/`): zones drawn at their stored positions, gray (empty or no stock data), green, yellow or red by stock health, with a blue outline for orders in PICKING and a legend. Hovering over a zone, or reaching it with the keyboard, shows its products (worst first, at most 8), stock and active order count. The token is kept for the browser tab only
+- Operator filter: `GET /map/operators` lists the operators with active orders, by number, and how many each has; an operator gets only their own entry (D-064). Choosing one puts an orange frame on the zones of their active orders
+- Exact search: `GET /map/search?q=` finds products by the start of the SKU or of any word in the name, upper and lower case alike, with special characters taken as plain text (D-065). It returns at most 50 products with their stock, zone, rack and bin, plus the total and every zone with a match. The page asks 0.25 s after the last letter and fills those zones purple; the stock state stays written in the zone (D-066)
 - Local stack on 127.0.0.1 only, so nothing is reachable from the network
 - Database settings passed as separate parts, so any password works
 - Event reader: `EventSource` interface in `core/events.py`, with a Kafka implementation in `adapters/warehouse/`. It reads the 4 System 1 topics in its own consumer group (`KAFKA_GROUP_ID`, required, no default), checks every message against the event envelope (a time without a timezone counts as UTC), and marks a message done only after it has been handled. Connects to a local broker or to Aiven (SASL_SSL, settings from `KAFKA_*` environment variables)
@@ -264,7 +267,7 @@ They refuse any broker that is not local, and each test uses topics of its own, 
 
 ## ⚙️ CI
 
-GitHub Actions on every push and pull request: `ruff check`, `ruff format --check`, `pytest` (with a throwaway Postgres and a throwaway Kafka broker as services), the boundary check, and a `docker build` of the image. No secrets and no LLM keys in CI.
+GitHub Actions on every push and pull request: `ruff check`, `ruff format --check`, `pytest` (with a throwaway Postgres and a throwaway Kafka broker as services), the boundary check, the page's tests, type check and build on Node 22 (D-067), and a `docker build` of the image. No secrets and no LLM keys in CI.
 
 ---
 
@@ -280,12 +283,14 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 | GET | `/map/zones/{id}` | One zone with its racks, bins and the products in them with their stock and stock health; 404 if unknown | Admin, operator |
 | GET | `/map/orders/{order_id}` | One order with its items and the zone of each; 404 if unknown or not the operator's | Admin; operator (own orders) |
 | GET | `/map/route?operator_id=` | The zones of that operator's active orders, by zone id (`method: "unordered"`) | Admin; operator (own id, else 403) |
+| GET | `/map/operators` | Operators with active orders and how many each has | Admin; operator (only their own entry) |
+| GET | `/map/search?q=` | Products whose SKU, or any word in the name, starts with the text (1 to 100 characters), with stock and place; at most 50, plus the total and every matching zone | Admin, operator |
 
 ---
 
 ## 🧪 Testing Strategy
 
-- 395 Python tests, run in CI on every push (the live System 1 test skips there), and 31 page tests, run locally for now
+- 407 Python tests (the live System 1 test skips in CI) and 47 page tests, all run in CI on every push
 - The readiness checks are tested with faked dependencies: no real Postgres or Redis needed
 - Replay refusals without a broker: `latest` offset reset, a group that already read, a trimmed topic, and a configured topic Kafka does not report (none or only some found, with or without `allow_partial`), each before the database is touched
 - Lag: the count per partition (saved offset, never read, trimmed by Kafka, `latest`), the ingest status (ok, lagging above the threshold, down on an error or a timeout with no error text, not configured) that never changes 200 or 503, and `/metrics` parsed as Prometheus text; on the real broker, 3 sent events give lag 3 and 0 after the reader runs; a lag read cut off by the timeout while connecting still closes its Kafka connections
@@ -302,7 +307,8 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - The layout seed: racks and bins inside their parent with nothing overlapping, the default keyword rules, and on a real Postgres every product in one bin of the right zone, a second run that changes nothing, edited rules and thresholds kept, nothing written when System 1 is down or a rule names a zone without bins, and the seeded zones on `/map`; a bin that holds products cannot be deleted
 - Stock sync, on a real Postgres: every product filled, an older row replaced, a newer number from an event kept, nothing written when System 1 cannot be read. Stock health: each level and its edges, a product's own limit, the worst product deciding, and an operator's picking flag
 - Sign-in with a fake System 1: each refusal has its own status, only the access token comes back, and no password, token or email reaches the logs or an error
-- The page, with a fake API: position, color, outline and legend of the zones; the tooltip by mouse and keyboard, product names shown as plain text; sign-in, loading, empty, expired and error messages; signing out drops the loaded data
+- The page, with a fake API: position, color, outline and legend of the zones; the tooltip by mouse and keyboard, product names shown as plain text; sign-in, loading, empty, expired and error messages; signing out drops the loaded data; the operator filter and the search color only the right zones, also together, and an old answer never replaces a newer one
+- Operator list and product search, on a real Postgres: who sees which operators, word starts, special characters as plain text, products with no place, more than 50 matches, and refused text
 - A test makes sure `core/` never imports `adapters/`
 - Tests read `docker-compose.yml` and check every port binds to 127.0.0.1 and avoids System 1's ports
 - The database URL is tested with passwords that contain `@`, `:` and `/`
@@ -344,7 +350,8 @@ GitHub Actions on every push and pull request: `ruff check`, `ruff format --chec
 - A stock number edited by hand in System 1 sends no event, so the map keeps the old one until that product's next order event or the next stock sync, with no sign that it is old
 - System 1 limits logins per caller address and counts every try, good or bad. Every WI sign-in, and WI's own service login when it runs from the same address, comes from one caller, so many tries by one person can block sign-in and the syncs for everyone for a while; WI has no limit of its own yet
 - A sign-in lasts as long as System 1's access token; then the user signs in again. WI drops the refresh token System 1 issues at each sign-in without cancelling it, so it stays valid there, held by nobody, until it expires
-- The map page is not live: colors change after a reload, and a zone's products are read again on a later hover. It runs on the dev server only, and its tests and build are not in CI yet
+- The map page is not live: colors change after a reload, and a zone's products are read again on a later hover. It runs on the dev server only
+- The operator filter shows numbers, not names: WI stores no names. The search finds only products with a stock number in WI, and only by exact word starts; search by meaning comes in week 5
 - The map page draws each zone as a plain box: its racks and bins are in the API but not drawn yet, so it does not look like a warehouse floor plan
 - The map route is a list of zones by id, not an ordered walk yet; the zone, rack and bin tables stay empty until the seed command runs
 - The order status depends on System 1's text: a status that does not start with `OrderStatus.` is stored exactly as sent

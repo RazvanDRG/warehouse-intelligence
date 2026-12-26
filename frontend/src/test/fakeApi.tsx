@@ -3,7 +3,7 @@ import { Provider } from "react-redux";
 import { vi } from "vitest";
 
 import { App } from "../App";
-import type { Product, Zone } from "../api/wiApi";
+import type { FoundProduct, Product, Zone } from "../api/wiApi";
 import { saveToken } from "../features/auth/tokenStorage";
 import { createStore } from "../store";
 
@@ -16,15 +16,18 @@ export interface Call {
 
 type Answer = Response | Promise<Response>;
 
-/** Replaces fetch: each "METHOD /path" gives its answer; anything else fails like a server that is down. */
+/**
+ * Replaces fetch: each "METHOD /path?query", or else "METHOD /path", gives its answer; anything else fails like a
+ * server that is down.
+ */
 export function fakeApi(routes: Record<string, () => Answer>): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
-    const path = new URL(request.url).pathname;
+    const { pathname: path, search } = new URL(request.url);
     const body = await request.text();
     calls.push({ method: request.method, path, authorization: request.headers.get("authorization"), body });
-    const answer = routes[`${request.method} ${path}`];
+    const answer = routes[`${request.method} ${path}${search}`] ?? routes[`${request.method} ${path}`];
     if (!answer) {
       throw new TypeError("Failed to fetch");
     }
@@ -68,6 +71,21 @@ export function zone(values: Partial<Zone> = {}): Zone {
 
 export function product(values: Partial<Product> = {}): Product {
   return { product_id: 10, sku: "RICE-1KG", name: "Rice 1kg", stock_qty: 40, stock_health: "ok", ...values };
+}
+
+export function foundProduct(values: Partial<FoundProduct> = {}): FoundProduct {
+  return {
+    product_id: 10,
+    sku: "RICE-1KG",
+    name: "Rice 1kg",
+    stock_qty: 40,
+    stock_health: "ok",
+    zone_id: 1,
+    zone_name: "Ambient",
+    rack_name: "A-1",
+    bin_name: "A-1-1",
+    ...values,
+  };
 }
 
 export function detail(id: number, products: Product[]) {

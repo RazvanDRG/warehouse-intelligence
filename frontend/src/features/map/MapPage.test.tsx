@@ -62,6 +62,8 @@ describe("the map", () => {
       "Out of stock",
       "Empty or no stock data",
       "Orders being picked",
+      "Search match",
+      "Chosen operator's zones",
     ]);
   });
 });
@@ -98,6 +100,7 @@ describe("the tooltip", () => {
     renderApp();
     const shape = await findZone("Ambient");
     await userEvent.tab(); // Sign out
+    await userEvent.tab(); // the product search; the operator filter is off, its list did not load
     await userEvent.tab();
     expect(shape).toHaveFocus();
     expect(shape).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);

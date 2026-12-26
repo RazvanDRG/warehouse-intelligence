@@ -1,12 +1,10 @@
 import type { CSSProperties } from "react";
 
 import { useGetZoneQuery, type Product, type Zone } from "../../api/wiApi";
-import { byWorstFirst, count, HEALTH } from "./health";
+import { byWorstFirst, count, FRESH_FOR, HEALTH } from "./health";
 
 /** A tooltip cannot be scrolled, so it lists the worst products and says how many are left out. */
 export const SHOWN = 8;
-/** Seconds before a zone's products are read again on the next hover. */
-const FRESH_FOR = 15;
 
 interface Box {
   x: number;

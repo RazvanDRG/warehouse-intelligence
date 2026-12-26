@@ -1,7 +1,9 @@
-"""The warehouse map: GET /map, /map/zones/{id}, /map/orders/{order_id}, /map/route (architecture section 5, T-010).
+"""The warehouse map: GET /map, /map/zones/{id}, /map/orders/{order_id}, /map/route, /map/operators, /map/search
+(architecture section 5, T-010, T-013).
 
 Admins and operators get in (D-038). An operator sees only orders assigned to them: zone counts include only their
-orders, another operator's order answers 404 and another operator's route 403 (D-049). The route lists the zones
+orders, the operator list only themselves (D-064), another operator's order answers 404 and another operator's
+route 403 (D-049). The route lists the zones
 of the operator's active orders by zone id; the nearest-neighbor order comes on Friday. Stock health is worked out
 in map_queries, with the default limit from settings (D-058, D-059).
 """
@@ -9,7 +11,7 @@ in map_queries, with the default limit from settings (D-058, D-059).
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from adapters.warehouse.twin import map_queries
@@ -112,6 +114,39 @@ class RouteOut(BaseModel):
     zone_ids: list[int]
 
 
+class OperatorOut(BaseModel):
+    operator_id: int
+    active_order_count: int
+
+
+class OperatorsOut(BaseModel):
+    operators: list[OperatorOut]
+
+
+class FoundProductOut(BaseModel):
+    product_id: int
+    sku: str
+    name: str
+    stock_qty: int
+    stock_health: Literal["ok", "low", "out"]
+    zone_id: int | None
+    zone_name: str | None
+    rack_name: str | None
+    bin_name: str | None
+
+
+class SearchOut(BaseModel):
+    """products holds at most SEARCH_LIMIT; total and zone_ids cover every match."""
+
+    products: list[FoundProductOut]
+    total: int
+    zone_ids: list[int]
+
+
+# Postgres text cannot hold a NUL character, so it is refused here instead of failing in the query.
+SearchText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00]*$")
+]
 Reader = Annotated[Identity, Depends(map_reader)]
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
 MapConfig = Annotated[map_queries.MapSettings, Depends(get_map_settings)]
@@ -151,3 +186,17 @@ async def route(identity: Reader, engine: Engine, operator_id: Annotated[int, Qu
     async with engine.connect() as conn:
         zone_ids = await map_queries.route_zones(conn, operator_id)
     return RouteOut(operator_id=operator_id, method="unordered", zone_ids=zone_ids)
+
+
+@router.get("/operators", response_model=OperatorsOut)
+async def operators(identity: Reader, engine: Engine) -> OperatorsOut:
+    async with engine.connect() as conn:
+        found = await map_queries.operator_summaries(conn, visible_operator(identity))
+    return OperatorsOut(operators=[OperatorOut.model_validate(item, from_attributes=True) for item in found])
+
+
+@router.get("/search", response_model=SearchOut)
+async def search(_: Reader, engine: Engine, config: MapConfig, q: Annotated[SearchText, Query()]) -> SearchOut:
+    async with engine.connect() as conn:
+        found = await map_queries.search_products(conn, q, config.low_stock_threshold)
+    return SearchOut.model_validate(found, from_attributes=True)

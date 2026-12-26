@@ -441,3 +441,31 @@ Why the project is built the way it is. One entry per decision, newest last. A c
 - Not chosen: a backend/ folder, as in System 1 - a tidier root, but the Docker, CI, Alembic and guard paths all change with no gain for the app.
 - Affects: README.md
 - Context: after T-012, Week 3 Wed
+
+## 2026-12-26 D-064: Two read-only map endpoints for the filter and the search
+- Decision: GET /map/operators (operator numbers and active order counts) and GET /map/search?q= (products, stock and place, at most 50); an operator gets only their own entry in the first.
+- Why: the server keeps the rule about who sees which orders (D-049), and the page asks one address for each list.
+- Not chosen: highlighting an operator's zones from the start - more on screen before they ask; no filter for operators - they lose the view of their own zones.
+- Affects: api/routers/map.py, adapters/warehouse/twin/map_queries.py
+- Context: T-013, Week 3 Thu; WI knows operators only by number
+
+## 2026-12-26 D-065: Exact search matches the start of the SKU or of any word in the name
+- Decision: "milk" finds "Milk 1L" and "Organic Milk", not "Buttermilk"; upper and lower case are the same.
+- Why: people often remember a word from the middle of a product name.
+- Not chosen: start of the whole name only - misses "Organic Milk"; anywhere in the text - too many results for an exact search.
+- Affects: GET /map/search
+- Context: T-013, Week 3 Thu
+
+## 2026-12-26 D-066: Purple fill for search matches, orange inner frame for the chosen operator's zones
+- Decision: a match replaces the zone's stock color with purple, the stock state stays written in the zone; the operator's zones get an orange frame inside the edge; blue still means picking.
+- Why: all of them can show on the same zone at once.
+- Not chosen: frames for both - up to three frames on one zone; fading the other zones - the architecture keeps the rest of the map as it was.
+- Affects: frontend/src/features/map
+- Context: T-013, Week 3 Thu
+
+## 2026-12-26 D-067: CI checks the page
+- Decision: a separate `frontend` job runs npm ci, the page's tests and the build (with type check) on every push.
+- Why: page errors were visible only on the developer's computer.
+- Not chosen: leaving CI as it was - a broken page could be merged.
+- Affects: .github/workflows/ci.yml
+- Context: T-013, Week 3 Thu

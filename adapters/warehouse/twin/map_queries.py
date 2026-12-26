@@ -5,13 +5,16 @@ to those assigned to that operator; None means every order (admin, D-049). Only 
 
 Stock health: a product is out at 0 or less, low up to its own limit or default_limit, else ok; unknown without a
 stock number (D-058). A zone has the health of its worst product, and is empty with no products (D-059).
+
+The exact search matches the start of the SKU or of any word in the name, upper and lower case alike (D-065).
 """
 
+import re
 from dataclasses import dataclass, field
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import case, distinct, func, select
+from sqlalchemy import case, distinct, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from adapters.warehouse.projections.tables import orders_projection, stock_projection
@@ -27,6 +30,9 @@ SHAPE = ("x", "y", "w", "h")
 # From best to worst, so the highest rank in a zone is its health.
 HEALTH = ("unknown", "ok", "low", "out")
 EMPTY = "empty"
+
+# Products listed per search; the zones and the total always cover every match.
+SEARCH_LIMIT = 50
 
 
 class MapSettings(BaseSettings):
@@ -111,6 +117,32 @@ class OrderView:
     source_company: str | None
     assigned_operator_id: int | None
     items: list[OrderLine]
+    zone_ids: list[int]
+
+
+@dataclass(frozen=True)
+class OperatorSummary:
+    operator_id: int
+    active_order_count: int
+
+
+@dataclass(frozen=True)
+class FoundProduct:
+    product_id: int
+    sku: str
+    name: str
+    stock_qty: int
+    stock_health: str
+    zone_id: int | None
+    zone_name: str | None
+    rack_name: str | None
+    bin_name: str | None
+
+
+@dataclass(frozen=True)
+class SearchView:
+    products: list[FoundProduct]
+    total: int
     zone_ids: list[int]
 
 
@@ -270,3 +302,59 @@ async def route_zones(conn: AsyncConnection, operator_id: int) -> list[int]:
     )
     query = _visible(_active(query), operator_id)
     return sorted((await conn.execute(query)).scalars().all())
+
+
+async def operator_summaries(conn: AsyncConnection, operator_id: int | None) -> list[OperatorSummary]:
+    """Operators with active orders, by id; one with none is left out."""
+    assigned = orders_projection.c.assigned_operator_id
+    query = select(assigned, func.count()).where(assigned.is_not(None)).group_by(assigned).order_by(assigned)
+    rows = (await conn.execute(_visible(_active(query), operator_id))).all()
+    return [OperatorSummary(operator_id=found, active_order_count=n) for found, n in rows]
+
+
+def _matches(text: str):
+    """re.escape makes every special character plain text, for Postgres patterns too."""
+    literal = re.escape(text)
+    return or_(
+        stock_projection.c.sku.regexp_match(f"^{literal}", flags="i"),
+        stock_projection.c.name.regexp_match(f"(^|[^[:alnum:]]){literal}", flags="i"),
+    )
+
+
+async def search_products(conn: AsyncConnection, text: str, default_limit: int) -> SearchView:
+    """A product with no slot is found too, without a place."""
+    placed = (
+        stock_projection.outerjoin(product_slots, product_slots.c.product_id == stock_projection.c.product_id)
+        .outerjoin(bins, bins.c.id == product_slots.c.bin_id)
+        .outerjoin(racks, racks.c.id == bins.c.rack_id)
+        .outerjoin(zones, zones.c.id == racks.c.zone_id)
+    )
+    per_zone = select(zones.c.id, func.count()).select_from(placed).where(_matches(text)).group_by(zones.c.id)
+    counts = {zone_id: n for zone_id, n in (await conn.execute(per_zone)).all()}
+    query = (
+        select(
+            stock_projection.c.product_id,
+            stock_projection.c.sku,
+            stock_projection.c.name,
+            stock_projection.c.stock_qty,
+            _health_rank(default_limit).label("health"),
+            zones.c.id.label("zone_id"),
+            zones.c.name.label("zone_name"),
+            racks.c.name.label("rack_name"),
+            bins.c.name.label("bin_name"),
+        )
+        .select_from(placed)
+        .where(_matches(text))
+        .order_by(stock_projection.c.sku, stock_projection.c.product_id)
+        .limit(SEARCH_LIMIT)
+    )
+    products = []
+    for row in (await conn.execute(query)).mappings():
+        values = dict(row)
+        stock_health = HEALTH[values.pop("health")]
+        products.append(FoundProduct(**values, stock_health=stock_health))
+    return SearchView(
+        products=products,
+        total=sum(counts.values()),
+        zone_ids=sorted(zone_id for zone_id in counts if zone_id is not None),
+    )

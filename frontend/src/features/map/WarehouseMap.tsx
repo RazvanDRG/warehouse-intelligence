@@ -1,11 +1,14 @@
 import { useState } from "react";
 
 import type { Zone } from "../../api/wiApi";
-import { count, HEALTH, PICKING_COLOR } from "./health";
+import { count, HEALTH, OPERATOR_COLOR, PICKING_COLOR, SEARCH_COLOR } from "./health";
 import { ZoneTooltip } from "./ZoneTooltip";
 
 const PADDING = 20;
 const OUTLINE = 10;
+/** The chosen operator's frame, inside the outline so both stay visible. */
+const FRAME = 6;
+const FRAME_INSET = 16;
 const TOOLTIP_ID = "zone-tooltip";
 
 function bounds(zones: Zone[]) {
@@ -16,7 +19,14 @@ function bounds(zones: Zone[]) {
   return { x, y, w: right - x, h: bottom - y };
 }
 
-function describe(zone: Zone): string {
+/** What the search and the operator filter say about one zone. */
+interface Marks {
+  match: boolean;
+  /** The chosen operator, when this is one of their zones. */
+  operatorId: number | null;
+}
+
+function describe(zone: Zone, { match, operatorId }: Marks): string {
   const parts = [
     HEALTH[zone.stock_health].label,
     count(zone.product_count, "product"),
@@ -25,11 +35,18 @@ function describe(zone: Zone): string {
   if (zone.has_picking) {
     parts.push("orders being picked");
   }
+  if (match) {
+    parts.push("holds a search match");
+  }
+  if (operatorId !== null) {
+    parts.push(`zone of operator ${operatorId}`);
+  }
   return `${zone.name}: ${parts.join(", ")}`;
 }
 
-function ZoneShape({ zone }: { zone: Zone }) {
+function ZoneShape({ zone, marks: { match, operatorId } }: { zone: Zone; marks: Marks }) {
   const inset = OUTLINE / 2;
+  const notes = [match && "Search match", operatorId !== null && `Operator ${operatorId}`].filter((note) => note !== false);
   return (
     <>
       <rect
@@ -38,10 +55,22 @@ function ZoneShape({ zone }: { zone: Zone }) {
         width={zone.w - OUTLINE}
         height={zone.h - OUTLINE}
         rx={12}
-        fill={HEALTH[zone.stock_health].fill}
+        fill={match ? SEARCH_COLOR : HEALTH[zone.stock_health].fill}
         stroke={zone.has_picking ? PICKING_COLOR : "#8b939c"}
         strokeWidth={zone.has_picking ? OUTLINE : 2}
       />
+      {operatorId !== null && (
+        <rect
+          x={zone.x + FRAME_INSET}
+          y={zone.y + FRAME_INSET}
+          width={zone.w - 2 * FRAME_INSET}
+          height={zone.h - 2 * FRAME_INSET}
+          rx={8}
+          fill="none"
+          stroke={OPERATOR_COLOR}
+          strokeWidth={FRAME}
+        />
+      )}
       <text x={zone.x + 28} y={zone.y + 54} className="zone-name">
         {zone.name}
       </text>
@@ -51,11 +80,28 @@ function ZoneShape({ zone }: { zone: Zone }) {
       <text x={zone.x + 28} y={zone.y + 124} className="zone-fact">
         {count(zone.active_order_count, "active order")}
       </text>
+      {notes.map((note, line) => (
+        <text key={note} x={zone.x + 28} y={zone.y + 164 + 32 * line} className="zone-fact zone-note">
+          {note}
+        </text>
+      ))}
     </>
   );
 }
 
-export function WarehouseMap({ zones }: { zones: Zone[] }) {
+interface Props {
+  zones: Zone[];
+  /** Zones holding a product the search found. */
+  matchIds: number[];
+  /** The chosen operator and the zones they pick from. */
+  operator: { id: number; zoneIds: number[] } | null;
+}
+
+export function WarehouseMap({ zones, matchIds, operator }: Props) {
+  const marksOf = (zone: Zone): Marks => ({
+    match: matchIds.includes(zone.id),
+    operatorId: operator?.zoneIds.includes(zone.id) ? operator.id : null,
+  });
   const [activeId, setActiveId] = useState<number | null>(null);
   const active = zones.find((zone) => zone.id === activeId);
   const box = bounds(zones);
@@ -70,7 +116,7 @@ export function WarehouseMap({ zones }: { zones: Zone[] }) {
             className="zone"
             role="img"
             tabIndex={0}
-            aria-label={describe(zone)}
+            aria-label={describe(zone, marksOf(zone))}
             aria-describedby={zone.id === activeId ? TOOLTIP_ID : undefined}
             onMouseEnter={() => setActiveId(zone.id)}
             onMouseLeave={close}
@@ -78,7 +124,7 @@ export function WarehouseMap({ zones }: { zones: Zone[] }) {
             onBlur={close}
             onKeyDown={(event) => event.key === "Escape" && close()}
           >
-            <ZoneShape zone={zone} />
+            <ZoneShape zone={zone} marks={marksOf(zone)} />
           </g>
         ))}
       </svg>
